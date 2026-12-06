@@ -1,0 +1,20 @@
+# Security and privacy status
+
+## Implemented in this development slice
+
+- Explicit synthetic-only local configuration; absent or invalid privacy flags fail startup.
+- Data directory outside Git at `/tmp/bme-synthetic-*`, absolute, existing, non-symlinked, mode 0700; database and originals mode 0600.
+- Per-investigation asset folders, backend ownership checks, composite foreign keys.
+- Generated storage filenames; original filenames only stored as metadata; path traversal and symlink checks.
+- 20 MiB upload and 64 KiB JSON limits; bounded streaming and SHA-256 integrity verification.
+- Loopback bind; Host and Origin checks; random write token; no CORS grants; restrictive CSP and local assets.
+- No telemetry, external provider, map tile, model, or package request in the application. Provider request route denies all requests.
+- Server access logs suppress paths, payloads, headers, and content; client displays API errors without sending them elsewhere.
+
+## Limits and real-data gate
+
+SQLite and originals are **unencrypted**. There is no backup/restore, export, user authentication, local process isolation, OS firewall or network namespace enforcement, malware scanning, robust file-type inspection, or constrained document parser. A local process with the same account can read the data directory; filesystem permissions do not protect against that process. The HTTP process uses threads without a strict global thread cap and has no long-running job system. Symlink checks and path creation are not fully race-free against a malicious same-user process. The original file may remain if the process crashes between writing it and committing metadata; recovery tooling is pending. Browser origin/token controls are not a substitute for user authentication.
+
+Do not introduce real research until encryption at rest, encrypted and restored backups, operational access controls, file handling hardening, and independent outbound isolation are designed, implemented, and verified. Evaluate established encryption software rather than making custom cryptography. A future external operation must require scoped human authorization for destination, purpose, data category, operation, duration, investigation, risk, and cost. Agents must never self-authorize. Map tiles and searches can disclose research even without uploading a document.
+
+The prior VS Code diagnostics reportedly showed telemetry disabled while a Codex application-server argument suggested an analytics default. This is an unresolved privacy review item; no effective setting is inferred and no global setting was changed. Codex itself remains an external AI service.

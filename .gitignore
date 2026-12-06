@@ -58,3 +58,10 @@ build/
 # Operating system files
 .DS_Store
 Thumbs.db
+
+# Local development and generated assets
+frontend/generated/
+*.tsbuildinfo
+.coverage
+htmlcov/
+*.egg-info/
