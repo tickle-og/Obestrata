@@ -13,7 +13,7 @@ printf 'Invented sample evidence.\n' > /tmp/bme-synthetic-fixture.txt
 BME_SYNTHETIC_DIR=/tmp/bme-synthetic-work ./run-dev.sh
 ```
 
-Open `http://127.0.0.1:8765/` in a browser on the same machine. To stop, press **Ctrl+C** in the launching terminal. To restart and retrieve saved synthetic work, run the same `BME_SYNTHETIC_DIR=... ./run-dev.sh` command. Change the port with `BME_PORT=18765`; the server reports a port conflict rather than starting a duplicate on that port.
+Open `http://127.0.0.1:8765/` in a browser on the same machine. Enter the **local access code printed by the launcher**. The code is held only in the browser tab's memory; reenter the newly printed code after a page reload or server restart. Do not put the code in a URL or save it in `.env`. To stop, press **Ctrl+C** in the launching terminal. To restart and retrieve saved synthetic work, run the same `BME_SYNTHETIC_DIR=... ./run-dev.sh` command. Change the port with `BME_PORT=18765`; the server reports a port conflict rather than starting a duplicate on that port.
 
 The service permits four simultaneous requests by default and closes idle socket reads after 15 seconds. If all slots are busy, a new request receives HTTP 503 and can be retried. `BME_MAX_CONNECTIONS` accepts 1–16; `BME_READ_TIMEOUT_SECONDS` accepts 1–120. These limits are intended for the current resource-constrained WSL machine.
 
@@ -21,11 +21,15 @@ The sample workflow is: create an investigation; select it; create a source; imp
 
 On restart, the service finishes fully written imports whose size and checksum match the journal. The browser reports incomplete imports or untracked files without deleting their bytes. See [storage recovery](docs/STORAGE_RECOVERY.md) before changing any reported file.
 
+The **Interrupted imports** panel records append-only review decisions and notes without deleting or moving bytes. The **Audit history** panel lists recent investigation actions. An offline encrypted backup and verified restore are available for synthetic data only; see [backup and restore](docs/BACKUP_AND_RESTORE.md).
+
 Run checks in WSL Bash:
 
 ```bash
 python3 -m unittest discover -s tests -v
 /usr/bin/tsc -p frontend/tsconfig.json --noEmit
+npm run test:browser
+python3 scripts/measure_normal_operations.py
 ```
 
-The HTTP guard test binds only to `127.0.0.1`; a sandbox that denies socket binding may require local permission to execute that test. See [development instructions](docs/DEVELOPMENT.md), [project status](docs/PROJECT_STATUS.md), and the [master specification](docs/MASTER_SPEC.md).
+Browser tests require the optional project-local Playwright dependency and headless Chromium shell; setup is in [development instructions](docs/DEVELOPMENT.md). The HTTP and browser tests bind only to `127.0.0.1`; a restricted sandbox may require local permission. See [project status](docs/PROJECT_STATUS.md), [performance measurements](docs/PERFORMANCE.md), and the [master specification](docs/MASTER_SPEC.md).

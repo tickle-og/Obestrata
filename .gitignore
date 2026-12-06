@@ -65,3 +65,8 @@ frontend/generated/
 .coverage
 htmlcov/
 *.egg-info/
+
+# Browser test tooling and artifacts
+.playwright-browsers/
+playwright-report/
+test-results/

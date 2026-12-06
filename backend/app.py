@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import html
 import fcntl
 import json
 import os
@@ -15,13 +14,13 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_JSON = 64 * 1024
 MAX_ASSET = 20 * 1024 * 1024
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 CLASSES = {"public", "internal", "confidential", "restricted", "synthetic"}
 KINDS = {"fact", "observation", "inference", "speculation", "contradiction", "unknown", "disproven"}
 
@@ -57,6 +56,8 @@ def load_config(env=os.environ):
         raise ValueError("Data directory must be an existing directory outside the repository")
     if stat.S_IMODE(resolved.stat().st_mode) & 0o077:
         raise ValueError("Data directory must have permissions 0700")
+    if (resolved / ".restore-incomplete").exists():
+        raise ValueError("Restore is incomplete; do not launch this data directory")
     return resolved
 
 
@@ -68,6 +69,7 @@ def _safe_dir(path: Path) -> None:
 
 
 def connect(root: Path):
+    _no_symlinks(root / "bme.sqlite3")
     db = sqlite3.connect(root / "bme.sqlite3", timeout=5)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
@@ -121,6 +123,9 @@ def migrate(root: Path):
             version = 1
         if version == 1:
             db.executescript((ROOT / "backend" / "002_import_journal.sql").read_text())
+            version = 2
+        if version == 2:
+            db.executescript((ROOT / "backend" / "003_reviews_audit.sql").read_text())
     finally:
         db.close()
     os.chmod(root / "bme.sqlite3", 0o600)
@@ -184,7 +189,11 @@ def _single_instance(root: Path):
         os.close(fd)
 
 
-def _finalize_import(root: Path, ident: str):
+def _audit(db, inv: str, action: str, entity_type: str, entity_id: str):
+    db.execute("INSERT INTO audit_events VALUES (?,?,?,?,?,?)", (_id(), inv, action, entity_type, entity_id, _now()))
+
+
+def _finalize_import(root: Path, ident: str, recovered=False):
     with db_session(root) as db:
         row = db.execute("SELECT * FROM asset_imports WHERE id=? AND sha256 IS NOT NULL", (ident,)).fetchone()
         if row is None:
@@ -198,6 +207,7 @@ def _finalize_import(root: Path, ident: str):
              row["mime_type"], row["size"], row["sha256"], "original", row["created_at"]),
         )
         db.execute("DELETE FROM asset_imports WHERE id=?", (ident,))
+        _audit(db, row["investigation_id"], "asset_recovered" if recovered else "asset_imported", "asset", ident)
 
 
 def _id():
@@ -259,7 +269,7 @@ class Service:
                         continue
                     _safe_dir(target.parent)
                     _publish(stage, target, row["size"], row["sha256"])
-                _finalize_import(self.root, row["id"])
+                _finalize_import(self.root, row["id"], recovered=True)
                 # A crash between publishing a hard link and removing the staged
                 # name can leave two links to the same original bytes.
                 if stage.exists() and _digest_file(stage, row["size"]) == row["sha256"]:
@@ -291,7 +301,8 @@ class Service:
         return report
 
     def get(self, path):
-        parts = path.strip("/").split("/")
+        parsed = urlsplit(path)
+        parts = parsed.path.strip("/").split("/")
         with db_session(self.root) as db:
             if parts == ["api", "health"]:
                 return {"status": "ok", "schema": SCHEMA_VERSION, "mode": "synthetic-only", "recovery": self.recovery}
@@ -306,6 +317,27 @@ class Service:
                     return _rows(db, f"SELECT * FROM {parts[3]} WHERE investigation_id=? ORDER BY created_at DESC", (inv,))
                 if len(parts) == 4 and parts[3] == "links":
                     return _rows(db, "SELECT * FROM evidence_hypotheses WHERE investigation_id=? ORDER BY created_at DESC", (inv,))
+                if len(parts) == 4 and parts[3] == "audit":
+                    query = parse_qs(parsed.query, keep_blank_values=True)
+                    raw_page = query.get("page", ["0"])
+                    if (set(query) - {"page"} or len(raw_page) != 1 or len(raw_page[0]) > 6
+                            or not raw_page[0].isascii() or not raw_page[0].isdigit()):
+                        raise ApiError(400, "Invalid audit page")
+                    page = int(raw_page[0])
+                    if page > 100000:
+                        raise ApiError(400, "Invalid audit page")
+                    return _rows(db, "SELECT * FROM audit_events WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100 OFFSET ?", (inv, page * 100))
+                if len(parts) == 4 and parts[3] == "imports":
+                    imports = _rows(db, "SELECT id,source_id,original_filename,mime_type,size,sha256,created_at FROM asset_imports WHERE investigation_id=? ORDER BY created_at DESC,id DESC", (inv,))
+                    for item in imports:
+                        review = db.execute("SELECT decision,note,created_at FROM storage_reviews WHERE investigation_id=? AND import_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1", (inv, item["id"])).fetchone()
+                        item["latest_review"] = dict(review) if review else None
+                    return imports
+                if len(parts) == 6 and parts[3] == "imports" and parts[5] == "reviews":
+                    ident = parts[4]
+                    if not db.execute("SELECT 1 FROM asset_imports WHERE investigation_id=? AND id=? UNION SELECT 1 FROM assets WHERE investigation_id=? AND id=?", (inv, ident, inv, ident)).fetchone():
+                        raise ApiError(404, "Import not found in this investigation")
+                    return _rows(db, "SELECT * FROM storage_reviews WHERE investigation_id=? AND import_id=? ORDER BY created_at,rowid", (inv, ident))
                 if len(parts) == 6 and parts[3] == "assets" and parts[5] == "verify":
                     row = db.execute("SELECT * FROM assets WHERE investigation_id=? AND id=?", (inv, parts[4])).fetchone()
                     if not row:
@@ -330,7 +362,17 @@ class Service:
             if parts == ["api", "investigations"]:
                 ident = _id()
                 db.execute("INSERT INTO investigations VALUES (?,?,?,?)", (ident, _text(data, "title"), _text(data, "objective", 2000, False), _now()))
+                _audit(db, ident, "investigation_created", "investigation", ident)
                 return {"id": ident}
+            if len(parts) == 6 and parts[:2] == ["api", "investigations"] and parts[3] == "imports" and parts[5] == "reviews":
+                inv, import_id = parts[2], parts[4]
+                _investigation(db, inv)
+                _exists(db, "asset_imports", inv, import_id)
+                review_id = _id()
+                db.execute("INSERT INTO storage_reviews VALUES (?,?,?,?,?,?)", (review_id, inv, import_id,
+                    _enum(data, "decision", {"investigate", "reimport", "retain"}), _text(data, "note", 2000), _now()))
+                _audit(db, inv, "import_reviewed", "asset_import", import_id)
+                return {"id": review_id}
             if len(parts) != 4 or parts[:2] != ["api", "investigations"]:
                 raise ApiError(404, "Route not found")
             inv, kind = parts[2:]
@@ -354,6 +396,13 @@ class Service:
                 db.execute("INSERT INTO evidence_hypotheses VALUES (?,?,?,?,?,?)", (ident, inv, evidence_id, hypothesis_id, _enum(data, "relation", {"supports", "contradicts"}), _now()))
             else:
                 raise ApiError(404, "Route not found")
+            action, entity_type = {
+                "sources": ("source_created", "source"),
+                "evidence": ("evidence_created", "evidence"),
+                "hypotheses": ("hypothesis_created", "hypothesis"),
+                "links": ("evidence_linked", "evidence_link"),
+            }[kind]
+            _audit(db, inv, action, entity_type, ident)
             return {"id": ident}
 
     def upload(self, inv, source_id, filename, mime, stream, length):
@@ -371,6 +420,7 @@ class Service:
                 "INSERT INTO asset_imports VALUES (?,?,?,?,?,?,?,?)",
                 (ident, inv, source_id, filename, mime, length, None, _now()),
             )
+            _audit(db, inv, "asset_import_started", "asset_import", ident)
         stage, target = _asset_paths(self.root, inv, ident)
         _safe_dir(stage.parent)
         _safe_dir(target.parent)
@@ -423,20 +473,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _check(self, write=False):
+    def _check(self, write=False, protected=False):
         host = self.headers.get("Host", "")
         if host not in (f"127.0.0.1:{self.port}", f"localhost:{self.port}"):
             raise ApiError(403, "Invalid host")
         origin = self.headers.get("Origin")
         if origin and origin not in (f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"):
             raise ApiError(403, "Invalid origin")
-        if write and (not origin or self.headers.get("X-BME-Token") != self.token):
-            raise ApiError(403, "Local request token and origin required")
+        supplied = self.headers.get("X-BME-Token", "")
+        if (write or protected) and not secrets.compare_digest(supplied, self.token):
+            raise ApiError(403, "Local access code required")
+        if write and not origin:
+            raise ApiError(403, "Local request origin required")
 
     def _run(self, write=False):
         try:
-            self._check(write)
             path = urlsplit(self.path).path
+            self._check(write, path.startswith("/api/"))
             if write:
                 if self.command != "POST":
                     raise ApiError(405, "Method not allowed")
@@ -467,14 +520,14 @@ class Handler(BaseHTTPRequestHandler):
                     result = self.service.post(path, data)
                 self._send(201, result)
             elif path == "/":
-                page = (ROOT / "frontend" / "index.html").read_text().replace("__BME_TOKEN__", html.escape(self.token, quote=True))
+                page = (ROOT / "frontend" / "index.html").read_text()
                 self._send(200, page, "text/html; charset=utf-8")
             elif path == "/app.js":
                 self._send(200, (ROOT / "frontend" / "generated" / "app.js").read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/style.css":
                 self._send(200, (ROOT / "frontend" / "style.css").read_bytes(), "text/css; charset=utf-8")
             else:
-                self._send(200, self.service.get(path))
+                self._send(200, self.service.get(self.path))
         except ApiError as exc:
             self._send(exc.code, {"error": exc.message})
         except (sqlite3.IntegrityError, TypeError, ValueError):
@@ -555,12 +608,14 @@ def main():
     read_timeout = _bounded_int(os.environ, "BME_READ_TIMEOUT_SECONDS", 15, 1, 120)
     with _single_instance(root):
         service = Service(root)
-        handler = type("LocalHandler", (Handler,), {"service": service, "token": secrets.token_urlsafe(32), "port": port})
+        access_code = secrets.token_urlsafe(32)
+        handler = type("LocalHandler", (Handler,), {"service": service, "token": access_code, "port": port})
         try:
             server = LimitedHTTPServer(("127.0.0.1", port), handler, max_connections, read_timeout)
         except OSError as exc:
             raise SystemExit(f"Cannot bind 127.0.0.1:{port}; check whether the port is already in use") from exc
         print(f"BME synthetic development server: http://127.0.0.1:{port}/", flush=True)
+        print(f"Local access code (enter in the browser): {access_code}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

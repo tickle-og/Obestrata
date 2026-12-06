@@ -1,7 +1,7 @@
 # Prioritized roadmap
 
-1. **Next: harden the synthetic foundation.** Add a controlled review workflow for unresolved imports, audit history, stronger local access control, and a tested backup/restore design. Add browser end-to-end coverage and measure normal operations on the target machine. Atomic migrations, sealed-import restart recovery, bounded request concurrency, and idle read timeouts are implemented.
-2. **Real-data gate.** Select established encryption-at-rest and encrypted backup tools, verify restore, isolate outbound traffic, review dependency and file-import risks, and document safe operating procedure. Do not ingest real research before this gate.
+1. **Next: real-data gate design and synthetic hardening.** The review workflow, audit history, access code, encrypted synthetic backup/restore, browser end-to-end test, and normal-operation benchmark are implemented. Next, add encryption at rest, enforceable outbound isolation, stronger same-user access controls, an absolute request deadline, and a controlled repair or quarantine process for unresolved bytes. Verify backup portability and restore on a separate machine before considering real data.
+2. **Real-data authorization gate.** Review dependency and file-import risks, test encrypted backup restoration under operational conditions, document safe handling, and obtain explicit authorization before ingesting confidential research.
 3. **Document research.** Add local viewing and text extraction, provenance-rich annotations, SQLite full-text search, and reproducible text experiments with synthetic controls.
 4. **Image and GIS workspaces.** Add non-destructive local image processing and local map data, with windowed raster processing and no automatic tile requests.
 5. **Optional imagery and AI.** Add scoped provider authorization and cost caps before any external use; evaluate local inference only if the hardware supports it.

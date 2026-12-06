@@ -1,30 +1,44 @@
 # Project status — 2026-12-06
 
-## State
+## Current state
 
-Phase 0 audit, a synthetic-only Phase 1 vertical slice, storage recovery, and bounded HTTP request handling are implemented. The long-term requirements are preserved in `MASTER_SPEC.md`. The app creates investigations, sources, original assets, evidence, hypotheses, and supporting/contradictory links; it persists metadata in SQLite and original bytes on disk. No real research was accessed. This is not approved for real-data use.
+The synthetic-only local investigation workflow, recoverable imports, bounded HTTP server, import-review notes, investigation audit history, terminal access code, and offline encrypted synthetic backup/restore are implemented. Browser end-to-end coverage and a normal-operation benchmark now run on this WSL host. This remains a development environment and is **not approved for real confidential research**. The long-term requirements are preserved in `MASTER_SPEC.md`.
 
-## Audit
+The repository started this milestone clean at `9b4c737` on `main`, tracking `origin/main`. The earlier foundation and recovery commits were already pushed. This milestone's files are described in `ARCHITECTURE.md`, `DATA_MODEL.md`, `SECURITY.md`, `BACKUP_AND_RESTORE.md`, `PERFORMANCE.md`, `TESTING.md`, and decisions 0004–0005. No private research directory, existing `.env` contents, or real investigation data was read. Development and tests used only `/tmp/bme-synthetic-*` directories.
 
-The repository was `/home/tickle/bme/projects/maps-edge`, branch `main` at `c2df50d`, tracking `origin/main`, with a clean working tree before implementation. Initially it contained only `AGENTS.md`, `.gitignore`, and `.env.example`. An ignored `.env` exists; its contents were not read. No private research directory was enumerated or inspected. Git history was not changed. Python 3.12.3, Node 22.23.1, pnpm 11.20.0, Git 2.43.0, `/usr/bin/tsc`, and Docker command were present; FastAPI, Uvicorn, pytest, and httpx were absent. Docker daemon availability was not tested. WSL reports two CPUs (Intel i5-4460S), 5.8 GiB RAM with 4.7 GiB available at audit, 2 GiB unused swap, and 901 GiB available on the repository filesystem. These are snapshots, not capacity guarantees. Host Windows RAM was not remeasured. No package installation was needed.
+## Architecture and operation
 
-## Verification performed
+One Python standard-library process serves the TypeScript interface and SQLite-backed API on `127.0.0.1`. The server generates a new access code per launch, prints it in the WSL terminal, and requires it for all API reads and writes. Writes also require an allowed Origin. The browser holds the code only in tab memory. Schema version 3 adds append-only audit events and append-only import-review decisions and notes. Reviews preserve all bytes. Offline `backend.backup` uses a SQLite snapshot, SHA-256 manifest, and GnuPG symmetric encryption; restore verifies the archive and refuses an existing destination. It rejects an incomplete restored directory at application startup.
 
-- `python3 -m unittest discover -s tests -v`: 13 tests passed after allowing a loopback socket for the HTTP guard test. The HTTP guard test requires loopback socket permission in the sandbox.
+The server defaults to four concurrent requests and a 15-second idle read timeout. Frontend workspace fetches are sequential so a normal refresh does not exceed the server cap. There is no external provider implementation, map service, telemetry, local AI model, or paid API in the running application.
+
+## Actual verification
+
+- `python3 -m unittest discover -s tests -v`: **21 passed**. Tests cover migration and isolation, recovery, review and audit, access control, request limits, database symlink rejection, encrypted backup/restore, wrong passphrase, unsafe paths, and incomplete restore. Loopback and GnuPG agent tests required a local sandbox escalation.
 - `/usr/bin/tsc -p frontend/tsconfig.json --noEmit`: passed.
-- `BME_SYNTHETIC_DIR=$(mktemp -d /tmp/bme-synthetic-recovery-XXXXXX) BME_PORT=18766 ./run-dev.sh`: launched on loopback, then shut down with Ctrl+C. GET requests for `/`, `/app.js`, `/style.css`, and `/api/health` all returned HTTP 200. Health reported schema 2 and recovery counts of zero for a fresh synthetic directory.
-- A fresh synthetic launch with `BME_PORT=18767` served `/`, `/app.js`, and `/api/health` with HTTP 200; health reported schema 2 and zero recovery warnings. The bounded service measured 22,700 KiB idle RSS using `ps -eo pid,rss,comm` and the PID bound to port 18767. This excludes browser and shell. TypeScript compilation runs only at startup.
+- `npm run test:browser`: **1 passed** with Playwright headless Chromium. It exercised access-code denial and entry, investigation/source/asset/evidence/hypothesis/link creation, checksum verification, interrupted-import review, audit history, reload, and absence of external page requests. Earlier browser runs exposed concurrent frontend fetches that could exceed the four-request cap; the frontend now refreshes lists sequentially and disables controls during updates.
+- `python3 scripts/measure_normal_operations.py`: completed one synthetic loopback baseline. Startup including TypeScript compilation was 2,928.4 ms; idle backend RSS was 22,740 KiB; a 1 MiB import was 954.03 ms; evidence-list median/p95 over 20 reads was 1.90/4.24 ms; RSS after workflow was 23,064 KiB. See `PERFORMANCE.md` for all timings and limits.
+- Encrypted backup/restore round trip succeeded with a recorded original and incomplete staged import. Wrong passphrase, altered original, unsafe archive path, and failed restore startup were rejected. The GnuPG implementation was tested with an isolated temporary home and synthetic passphrase.
 
-## Acceptance status
+## Environment and dependencies
 
-Passed: repository and instructions checked; pre-existing work preserved; runtime and resource audit; no private data access; local launch; local page, JavaScript, stylesheet, and backend health response; database initialization and atomic version-1 and version-2 migrations, including exact legacy-schema adoption; investigation/source/asset/evidence/hypothesis/link create and retrieval; original bytes and checksum; persistence after service reconstruction; invalid input errors; fail-closed config; provider denial; cross-investigation checks; traversal and symlink tests; local-only bind, browser request guard, bounded request threads, idle read timeout, and HTTP 503 overload response; no external browser resources; backend tests and frontend type check; CPU-only and no paid API/model. Tests exercised both support and contradiction links and checksum mismatch detection.
+The prior audit found two exposed WSL CPUs (Intel i5-4460S), 5.8 GiB WSL RAM, 2 GiB swap, and ample repository disk space at that time. Python 3.12, Node 22, `/usr/bin/tsc`, and GnuPG 2.4.4 are available. The runtime still has no Python package dependencies. Browser tests optionally use pinned `@playwright/test` 1.65.2 and a project-local ignored headless Chromium shell; `package-lock.json` records the Node dependency. No advanced GIS, OCR, or AI packages were added. No global or Windows configuration was changed.
 
-Unverified: full visual browser workflow, memory under sustained use, package licensing outside the selected tools, outbound network behavior under OS observation, and host-level protection from other local processes. Deferred: asset preview (metadata is available), formal frontend unit/browser tests, encrypted backups and exports, true at-rest encryption, audit history, and all advanced modules. Storage recovery tests cover interrupted migrations, unknown partial schemas, sealed staged and published files, incomplete uploads, untracked files, corrupted and symlinked staged files, and a duplicate instance. The current suite also checks invalid resource limits, HTTP 503 saturation, idle-client timeout, and recovery after an upload times out. No known failing application test remains. Asset filenames are currently limited to a conservative ASCII set, and uploads are limited to 20 MiB.
+## Known limits and next milestone
 
-## Current security limitations and next step
+The live SQLite database and originals are unencrypted. Encrypted backup staging briefly creates plaintext in restricted temporary directories; OS swap, filesystem snapshots, same-user process access, key management, and cross-machine restore are not resolved. The access code is stronger than the former publicly embedded token but does not defend against a compromised same-user process. Audit triggers prevent ordinary changes but are not tamper-evident against SQLite replacement. Unsealed or mismatched imports still need manual file repair or quarantine; recording a review does not clear them. There is no absolute HTTP request deadline or safe document parser. Browser process memory, sustained loads, and cross-machine restore remain unmeasured or unverified.
 
-Read `SECURITY.md` and `THREAT_MODEL.md`. No general network isolation, strong local-user authentication, encrypted storage, backup/restore, or safe document parser is implemented. Sealed imports recover after restart; incomplete or mismatched bytes remain for manual review. The next milestone is a controlled unresolved-import review workflow and a tested backup/restore design before any real-data gate. The socket timeout is per idle read, not an absolute request deadline. Codex telemetry effective behavior remains a separate review item. No approval is required to continue synthetic local development; real research access, external transmission, dependency downloads, host changes, or publication require separate authorization under the project instructions.
+The next milestone is the real-data gate design: encryption at rest, controlled unresolved-file repair, enforceable outbound isolation, stronger local process controls, and operational backup restoration on a second machine. Do not ingest confidential research before those controls are implemented and verified and the owner explicitly authorizes it.
 
-## Resume commands
+## Resume commands (WSL Bash)
 
-From WSL Bash: `python3 -m unittest discover -s tests -v`, `/usr/bin/tsc -p frontend/tsconfig.json --noEmit`, and `BME_SYNTHETIC_DIR=/tmp/bme-synthetic-work ./run-dev.sh` after creating that directory with mode 0700. Stop with Ctrl+C. See README for the sample workflow, `STORAGE_RECOVERY.md` for interrupted imports, and the decision records for architecture changes.
+```bash
+cd /home/tickle/bme/projects/maps-edge
+python3 -m unittest discover -s tests -v
+/usr/bin/tsc -p frontend/tsconfig.json --noEmit
+npm run test:browser
+python3 scripts/measure_normal_operations.py
+BME_SYNTHETIC_DIR=/tmp/bme-synthetic-work ./run-dev.sh
+```
+
+Create `/tmp/bme-synthetic-work` with mode 0700 if absent. Stop the application with Ctrl+C. Browser setup and backup/restore commands are in `DEVELOPMENT.md` and `BACKUP_AND_RESTORE.md`.

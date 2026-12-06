@@ -1,0 +1,11 @@
+{
+  "name": "bme-synthetic-development",
+  "private": true,
+  "scripts": {
+    "test:browser": "PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers playwright test",
+    "install:browser": "PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers playwright install chromium --only-shell"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}

@@ -41,6 +41,13 @@ class AppTests(unittest.TestCase):
         env["RESEARCH_DATA_DIR"] = str(link)
         with self.assertRaises(ValueError): load_config(env)
 
+    def test_database_symlink_is_rejected_before_open(self):
+        with tempfile.TemporaryDirectory(prefix="bme-synthetic-link-") as tmp:
+            root = Path(tmp)
+            (root / "bme.sqlite3").symlink_to(self.root / "bme.sqlite3")
+            with self.assertRaisesRegex(ValueError, "symbolic link"):
+                connect(root)
+
     def test_workflow_persistence_isolation_and_integrity(self):
         s = self.service
         inv = s.post("/api/investigations", {"title": "Synthetic case", "objective": "Test"})["id"]
@@ -69,12 +76,13 @@ class AppTests(unittest.TestCase):
         stored.write_bytes(b"tampered")
         self.assertFalse(restarted.get(f"/api/investigations/{inv}/assets/{asset['id']}/verify")["matches"])
         with connect(self.root) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
 
     def test_migrations_are_atomic_and_adopt_complete_legacy_schema(self):
         migration_dir = Path(__file__).resolve().parents[1] / "backend"
         first = (migration_dir / "001_initial.sql").read_text()
         second = (migration_dir / "002_import_journal.sql").read_text()
+        third = (migration_dir / "003_reviews_audit.sql").read_text()
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-") as tmp:
             root = Path(tmp)
             db_path = root / "bme.sqlite3"
@@ -90,13 +98,30 @@ class AppTests(unittest.TestCase):
                 db.commit()
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
             Service(root)
+            with sqlite3.connect(db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='asset_imports'").fetchone()[0], 1)
+                self.assertEqual(db.execute("SELECT title FROM investigations").fetchone()[0], "Synthetic legacy case")
+        with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-v3-") as tmp:
+            root = Path(tmp)
+            db_path = root / "bme.sqlite3"
             db = sqlite3.connect(db_path)
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='asset_imports'").fetchone()[0], 1)
-            self.assertEqual(db.execute("SELECT title FROM investigations").fetchone()[0], "Synthetic legacy case")
-            db.execute("DROP TABLE asset_imports")
-            db.execute("PRAGMA user_version=1")
-            db.commit()
+            db.executescript(first)
+            db.executescript(second)
+            with self.assertRaises(sqlite3.OperationalError):
+                db.executescript(third.replace("COMMIT;", "SELECT missing_function();\nCOMMIT;"))
+            db.close()
+            with sqlite3.connect(db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='audit_events'").fetchone()[0], 0)
+            Service(root)
+            with sqlite3.connect(db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+        with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-v2-") as tmp:
+            root = Path(tmp)
+            db_path = root / "bme.sqlite3"
+            db = sqlite3.connect(db_path)
+            db.executescript(first)
             with self.assertRaises(sqlite3.OperationalError):
                 db.executescript(second.replace("COMMIT;", "SELECT missing_function();\nCOMMIT;"))
             db.close()
@@ -105,7 +130,7 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='asset_imports'").fetchone()[0], 0)
             Service(root)
             with sqlite3.connect(db_path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
 
     def test_unknown_partial_schema_is_left_untouched(self):
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-partial-") as tmp:
@@ -156,6 +181,37 @@ class AppTests(unittest.TestCase):
         self.assertEqual(stage.read_bytes(), b"short")
         self.assertEqual(orphan.read_bytes(), b"older synthetic original")
 
+    def test_import_reviews_and_audit_are_isolated_and_append_only(self):
+        inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]
+        other = self.service.post("/api/investigations", {"title": "Other synthetic case"})["id"]
+        src = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
+        with self.assertRaises(ApiError):
+            self.service.upload(inv, src, "fixture.txt", "text/plain", io.BytesIO(b"short"), 10)
+        pending = self.service.get(f"/api/investigations/{inv}/imports")
+        self.assertEqual(len(pending), 1)
+        ident = pending[0]["id"]
+        self.assertIsNone(pending[0]["latest_review"])
+        with self.assertRaises(ApiError):
+            self.service.post(f"/api/investigations/{other}/imports/{ident}/reviews", {"decision": "investigate", "note": "Synthetic review"})
+        for decision in ("investigate", "retain"):
+            self.service.post(f"/api/investigations/{inv}/imports/{ident}/reviews", {"decision": decision, "note": "Synthetic review"})
+        reviews = self.service.get(f"/api/investigations/{inv}/imports/{ident}/reviews")
+        self.assertEqual([row["decision"] for row in reviews], ["investigate", "retain"])
+        self.assertEqual(self.service.get(f"/api/investigations/{inv}/imports")[0]["latest_review"]["decision"], "retain")
+        self.assertEqual(self.service.get(f"/api/investigations/{other}/audit")[0]["action"], "investigation_created")
+        audit = self.service.get(f"/api/investigations/{inv}/audit")
+        self.assertEqual([row["action"] for row in audit].count("import_reviewed"), 2)
+        self.assertEqual(self.service.get(f"/api/investigations/{inv}/audit?page=1"), [])
+        for query in ("page=", "page=-1", "page=1&page=2", "other=1"):
+            with self.assertRaises(ApiError):
+                self.service.get(f"/api/investigations/{inv}/audit?{query}")
+        self.assertTrue(all("Synthetic review" not in str(row) for row in audit))
+        with connect(self.root) as db:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE audit_events SET action='changed' WHERE id=?", (audit[0]["id"],))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("DELETE FROM storage_reviews WHERE id=?", (reviews[0]["id"],))
+
     def test_mismatched_or_symlinked_stage_is_not_adopted(self):
         inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]
         src = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
@@ -205,6 +261,14 @@ class AppTests(unittest.TestCase):
             connection.request(method, "/api/investigations", body=b'{"title":"Synthetic"}', headers=headers)
             response = connection.getresponse(); result = response.status; response.read(); connection.close(); return result
         origin = f"http://127.0.0.1:{server.server_port}"
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port)
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        self.assertNotIn(b"test-token", response.read())
+        connection.close()
+        self.assertEqual(call("GET", {}), 403)
+        self.assertEqual(call("GET", {"X-BME-Token": "test-token"}), 200)
         self.assertEqual(call("POST", {"Content-Type": "application/json"}), 403)
         self.assertEqual(call("POST", {"Content-Type": "application/json", "Origin": "https://untrusted.invalid", "X-BME-Token": "test-token"}), 403)
         self.assertEqual(call("POST", {"Content-Type": "application/json", "Origin": origin, "X-BME-Token": "test-token", "Host": "untrusted.invalid"}), 403)
@@ -233,7 +297,7 @@ class AppTests(unittest.TestCase):
         slow.settimeout(3)
         self.assertEqual(slow.recv(1), b"")  # idle header read timed out; slot is released
         connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
-        connection.request("GET", "/api/health")
+        connection.request("GET", "/api/health", headers={"X-BME-Token": "test-token"})
         response = connection.getresponse()
         self.assertEqual(response.status, 200)
         response.read(); connection.close()
