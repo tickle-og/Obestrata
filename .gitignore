@@ -1,0 +1,60 @@
+# Credentials and configuration
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+secrets/
+credentials/
+
+# Private investigation data
+research/
+private/
+data/
+evidence/
+observations/
+hypotheses/
+correlations/
+candidates/
+imagery/
+geospatial/
+agent-runs/
+exports/
+backups/
+
+# Databases
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.duckdb
+*.duckdb.wal
+
+# Logs and temporary files
+*.log
+logs/
+cache/
+.cache/
+tmp/
+temp/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Node.js
+node_modules/
+dist/
+build/
+.svelte-kit/
+.next/
+
+# Operating system files
+.DS_Store
+Thumbs.db
