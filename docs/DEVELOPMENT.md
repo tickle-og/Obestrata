@@ -8,6 +8,8 @@ Tests: `python3 -m unittest discover -s tests -v` and `/usr/bin/tsc -p frontend/
 
 Version-1 databases migrate to version 2 on startup. The application takes a lock on its synthetic data directory, so stop the running instance before launching another with the same directory. If the browser reports interrupted imports or untracked files, follow `STORAGE_RECOVERY.md`; the app retains those bytes and does not automatically delete them.
 
+Optional server limits: set `BME_MAX_CONNECTIONS=4` and `BME_READ_TIMEOUT_SECONDS=15` on the launch command to use the defaults explicitly. Values outside 1–16 connections or 1–120 seconds fail startup. A saturated server returns HTTP 503. The timeout covers an idle socket read, not total request duration.
+
 Rollback code changes by reviewing `git diff` and selectively reverting the new files; do not remove or reset unrelated work. Removing `/tmp/bme-synthetic-work` deletes the synthetic database and original fixtures, so inspect its contents and keep a copy if needed before any deletion. No migration downgrade exists. Never point this development build at real research.
 
 Licensing: the Python runtime is PSF-licensed, SQLite is public domain, and TypeScript tooling is Apache-2.0. No third-party runtime packages or data sets were added. Recheck licenses when adding optional processing libraries.

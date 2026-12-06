@@ -10,6 +10,7 @@ import re
 import secrets
 import sqlite3
 import stat
+import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -478,6 +479,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(exc.code, {"error": exc.message})
         except (sqlite3.IntegrityError, TypeError, ValueError):
             self._send(400, {"error": "Invalid request or conflicting record"})
+        except TimeoutError:
+            self.close_connection = True
+            try:
+                self._send(408, {"error": "Request timed out"})
+            except OSError:
+                pass
         except OSError:
             self._send(500, {"error": "Local storage operation failed"})
 
@@ -488,16 +495,69 @@ class Handler(BaseHTTPRequestHandler):
         self._run(True)
 
 
+class LimitedHTTPServer(ThreadingHTTPServer):
+    """Cap request threads and close idle sockets after a short read timeout."""
+
+    daemon_threads = True
+    request_queue_size = 8
+
+    def __init__(self, address, handler, max_connections=4, read_timeout=15):
+        self._slots = threading.BoundedSemaphore(max_connections)
+        self.read_timeout = read_timeout
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        request.settimeout(self.read_timeout)
+        if not self._slots.acquire(blocking=False):
+            body = b'{"error":"Server busy; retry shortly"}'
+            response = (
+                b"HTTP/1.0 503 Service Unavailable\r\n"
+                b"Content-Type: application/json\r\n"
+                b"Cache-Control: no-store\r\n"
+                b"Connection: close\r\n"
+                + f"Content-Length: {len(body)}\r\n\r\n".encode() + body
+            )
+            try:
+                request.settimeout(0.2)
+                request.sendall(response)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
+def _bounded_int(env, key, default, low, high):
+    try:
+        value = int(env.get(key, str(default)))
+    except ValueError as exc:
+        raise ValueError(f"{key} must be an integer from {low} to {high}") from exc
+    if not low <= value <= high:
+        raise ValueError(f"{key} must be an integer from {low} to {high}")
+    return value
+
+
 def main():
     root = load_config()
-    port = int(os.environ.get("BME_PORT", "8765"))
-    if not 1024 <= port <= 65535:
-        raise ValueError("BME_PORT must be 1024-65535")
+    port = _bounded_int(os.environ, "BME_PORT", 8765, 1024, 65535)
+    max_connections = _bounded_int(os.environ, "BME_MAX_CONNECTIONS", 4, 1, 16)
+    read_timeout = _bounded_int(os.environ, "BME_READ_TIMEOUT_SECONDS", 15, 1, 120)
     with _single_instance(root):
         service = Service(root)
         handler = type("LocalHandler", (Handler,), {"service": service, "token": secrets.token_urlsafe(32), "port": port})
         try:
-            server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+            server = LimitedHTTPServer(("127.0.0.1", port), handler, max_connections, read_timeout)
         except OSError as exc:
             raise SystemExit(f"Cannot bind 127.0.0.1:{port}; check whether the port is already in use") from exc
         print(f"BME synthetic development server: http://127.0.0.1:{port}/", flush=True)

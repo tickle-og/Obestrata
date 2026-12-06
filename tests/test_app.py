@@ -3,15 +3,16 @@ import http.client
 import io
 import json
 import os
+import socket
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from backend.app import ApiError, Handler, Service, _single_instance, connect, load_config
+from backend.app import ApiError, Handler, LimitedHTTPServer, Service, _bounded_int, _single_instance, connect, load_config
 
 
 class AppTests(unittest.TestCase):
@@ -193,7 +194,7 @@ class AppTests(unittest.TestCase):
 
     def test_browser_request_guard(self):
         handler = type("TestHandler", (Handler,), {"service": self.service, "token": "test-token", "port": 0})
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server = LimitedHTTPServer(("127.0.0.1", 0), handler)
         handler.port = server.server_port
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -208,6 +209,65 @@ class AppTests(unittest.TestCase):
         self.assertEqual(call("POST", {"Content-Type": "application/json", "Origin": "https://untrusted.invalid", "X-BME-Token": "test-token"}), 403)
         self.assertEqual(call("POST", {"Content-Type": "application/json", "Origin": origin, "X-BME-Token": "test-token", "Host": "untrusted.invalid"}), 403)
         self.assertEqual(call("POST", {"Content-Type": "application/json", "Origin": origin, "X-BME-Token": "test-token"}), 201)
+
+    def test_connection_limit_and_idle_timeout(self):
+        handler = type("TestHandler", (Handler,), {"service": self.service, "token": "test-token", "port": 0})
+        server = LimitedHTTPServer(("127.0.0.1", 0), handler, max_connections=1, read_timeout=1)
+        handler.port = server.server_port
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        slow = socket.create_connection(("127.0.0.1", server.server_port), timeout=3)
+        self.addCleanup(slow.close)
+        slow.sendall(f"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{server.server_port}\r\n".encode())
+        deadline = time.monotonic() + 2
+        while server._slots._value != 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(server._slots._value, 0)
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+        connection.request("GET", "/api/health")
+        response = connection.getresponse()
+        self.assertEqual(response.status, 503)
+        response.read(); connection.close()
+        slow.settimeout(3)
+        self.assertEqual(slow.recv(1), b"")  # idle header read timed out; slot is released
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+        connection.request("GET", "/api/health")
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        response.read(); connection.close()
+
+    def test_resource_limit_configuration(self):
+        self.assertEqual(_bounded_int({}, "BME_MAX_CONNECTIONS", 4, 1, 16), 4)
+        for value in ("0", "17", "invalid"):
+            with self.assertRaisesRegex(ValueError, "BME_MAX_CONNECTIONS"):
+                _bounded_int({"BME_MAX_CONNECTIONS": value}, "BME_MAX_CONNECTIONS", 4, 1, 16)
+
+    def test_upload_timeout_retains_interrupted_import(self):
+        inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]
+        src = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
+        handler = type("TestHandler", (Handler,), {"service": self.service, "token": "test-token", "port": 0})
+        server = LimitedHTTPServer(("127.0.0.1", 0), handler, max_connections=1, read_timeout=1)
+        handler.port = server.server_port
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        connection = socket.create_connection(("127.0.0.1", server.server_port), timeout=3)
+        self.addCleanup(connection.close)
+        connection.sendall((
+            f"POST /api/investigations/{inv}/assets HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{server.server_port}\r\n"
+            f"Origin: http://127.0.0.1:{server.server_port}\r\n"
+            f"X-BME-Token: test-token\r\nX-BME-Source: {src}\r\n"
+            "X-BME-Filename: fixture.txt\r\nContent-Type: text/plain\r\n"
+            "Content-Length: 10\r\nConnection: close\r\n\r\nabc"
+        ).encode())
+        connection.settimeout(3)
+        self.assertIn(b"408 Request Timeout", connection.recv(4096))
+        restarted = Service(self.root)
+        self.assertEqual(restarted.recovery["pending"], 1)
 
 
 if __name__ == "__main__": unittest.main()
