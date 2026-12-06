@@ -21,6 +21,7 @@ FORMAT = "bme-synthetic-backup-v1"
 MAX_FILES = 10_000
 MAX_TOTAL = 2 * 1024 * 1024 * 1024
 MAX_MANIFEST = 2 * 1024 * 1024
+RESTORE_SCHEMAS = {3, SCHEMA_VERSION}
 
 
 class BackupError(ValueError):
@@ -43,13 +44,13 @@ def _configured_root(value: str | Path) -> Path:
                         "ALLOW_EXTERNAL_TELEMETRY": "false", "BME_SYNTHETIC_ONLY": "true"})
 
 
-def _verify_store(root: Path, db_file: Path):
+def _verify_store(root: Path, db_file: Path, allowed_schemas=None):
     _no_symlinks(db_file)
     db = sqlite3.connect(db_file)
     try:
         if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             raise BackupError("SQLite integrity check failed")
-        if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        if db.execute("PRAGMA user_version").fetchone()[0] not in (allowed_schemas or {SCHEMA_VERSION}):
             raise BackupError("Unexpected database schema version")
         for ident, inv, size, expected in db.execute("SELECT id,investigation_id,size,sha256 FROM assets"):
             _, path = _asset_paths(root, inv, ident)
@@ -190,7 +191,8 @@ def _extract_verified(plain: Path, destination: Path):
             files = manifest["files"]
         except (ValueError, KeyError, TypeError) as exc:
             raise BackupError("Invalid backup manifest") from exc
-        if manifest.get("format") != FORMAT or manifest.get("schema") != SCHEMA_VERSION or not isinstance(files, dict):
+        if (manifest.get("format") != FORMAT or type(manifest.get("schema")) is not int
+                or manifest["schema"] not in RESTORE_SCHEMAS or not isinstance(files, dict)):
             raise BackupError("Unsupported backup format or schema")
         if set(files) != {item.filename for item in infos} - {"manifest.json"} or "bme.sqlite3" not in files:
             raise BackupError("Backup entries do not match manifest")
@@ -233,6 +235,7 @@ def _extract_verified(plain: Path, destination: Path):
                 dst.flush()
                 os.fsync(dst.fileno())
             _fsync_dir(target.parent)
+        return manifest["schema"]
 
 
 def restore_backup(archive_path: str | Path, data_dir: str | Path, passphrase: bytes) -> Path:
@@ -259,8 +262,8 @@ def restore_backup(archive_path: str | Path, data_dir: str | Path, passphrase: b
             destination.rmdir()  # Only an empty directory created above can be removed.
             raise
         try:
-            _extract_verified(plain, destination)
-            _verify_store(destination, destination / "bme.sqlite3")
+            schema = _extract_verified(plain, destination)
+            _verify_store(destination, destination / "bme.sqlite3", {schema})
             marker.unlink()
             _fsync_dir(destination)
         except Exception:

@@ -20,7 +20,7 @@ from contextlib import contextmanager
 ROOT = Path(__file__).resolve().parent.parent
 MAX_JSON = 64 * 1024
 MAX_ASSET = 20 * 1024 * 1024
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 CLASSES = {"public", "internal", "confidential", "restricted", "synthetic"}
 KINDS = {"fact", "observation", "inference", "speculation", "contradiction", "unknown", "disproven"}
 
@@ -126,6 +126,9 @@ def migrate(root: Path):
             version = 2
         if version == 2:
             db.executescript((ROOT / "backend" / "003_reviews_audit.sql").read_text())
+            version = 3
+        if version == 3:
+            db.executescript((ROOT / "backend" / "004_record_changes.sql").read_text())
     finally:
         db.close()
     os.chmod(root / "bme.sqlite3", 0o600)
@@ -193,6 +196,12 @@ def _audit(db, inv: str, action: str, entity_type: str, entity_id: str):
     db.execute("INSERT INTO audit_events VALUES (?,?,?,?,?,?)", (_id(), inv, action, entity_type, entity_id, _now()))
 
 
+def _history(db, inv: str, entity_type: str, entity_id: str, action: str, before, after):
+    encoded = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":")) if value is not None else None
+    db.execute("INSERT INTO record_history VALUES (?,?,?,?,?,?,?,?)",
+               (_id(), inv, entity_type, entity_id, action, encoded(before), encoded(after), _now()))
+
+
 def _finalize_import(root: Path, ident: str, recovered=False):
     with db_session(root) as db:
         row = db.execute("SELECT * FROM asset_imports WHERE id=? AND sha256 IS NOT NULL", (ident,)).fetchone()
@@ -238,13 +247,29 @@ def _exists(db, table, inv, identifier):
         raise ApiError(404, f"{table[:-1].capitalize()} not found in this investigation")
 
 
-def _investigation(db, inv):
-    if not db.execute("SELECT 1 FROM investigations WHERE id=?", (inv,)).fetchone():
+def _investigation(db, inv, active=False):
+    row = db.execute("SELECT * FROM investigations WHERE id=?", (inv,)).fetchone()
+    if row is None:
         raise ApiError(404, "Investigation not found")
+    if active and row["archived_at"] is not None:
+        raise ApiError(409, "Restore the archived investigation before changing it")
+    return row
 
 
 def _rows(db, query, params=()):
     return [dict(r) for r in db.execute(query, params).fetchall()]
+
+
+def _page(query_string):
+    query = parse_qs(query_string, keep_blank_values=True)
+    raw_page = query.get("page", ["0"])
+    if (set(query) - {"page"} or len(raw_page) != 1 or len(raw_page[0]) > 6
+            or not raw_page[0].isascii() or not raw_page[0].isdigit()):
+        raise ApiError(400, "Invalid page")
+    page = int(raw_page[0])
+    if page > 100000:
+        raise ApiError(400, "Invalid page")
+    return page
 
 
 class Service:
@@ -318,15 +343,11 @@ class Service:
                 if len(parts) == 4 and parts[3] == "links":
                     return _rows(db, "SELECT * FROM evidence_hypotheses WHERE investigation_id=? ORDER BY created_at DESC", (inv,))
                 if len(parts) == 4 and parts[3] == "audit":
-                    query = parse_qs(parsed.query, keep_blank_values=True)
-                    raw_page = query.get("page", ["0"])
-                    if (set(query) - {"page"} or len(raw_page) != 1 or len(raw_page[0]) > 6
-                            or not raw_page[0].isascii() or not raw_page[0].isdigit()):
-                        raise ApiError(400, "Invalid audit page")
-                    page = int(raw_page[0])
-                    if page > 100000:
-                        raise ApiError(400, "Invalid audit page")
+                    page = _page(parsed.query)
                     return _rows(db, "SELECT * FROM audit_events WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100 OFFSET ?", (inv, page * 100))
+                if len(parts) == 4 and parts[3] == "history":
+                    page = _page(parsed.query)
+                    return _rows(db, "SELECT * FROM record_history WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100 OFFSET ?", (inv, page * 100))
                 if len(parts) == 4 and parts[3] == "imports":
                     imports = _rows(db, "SELECT id,source_id,original_filename,mime_type,size,sha256,created_at FROM asset_imports WHERE investigation_id=? ORDER BY created_at DESC,id DESC", (inv,))
                     for item in imports:
@@ -359,14 +380,15 @@ class Service:
         if parts == ["api", "provider-requests"]:
             raise ApiError(403, "External provider operations are disabled")
         with db_session(self.root) as db:
+            db.execute("BEGIN IMMEDIATE")
             if parts == ["api", "investigations"]:
                 ident = _id()
-                db.execute("INSERT INTO investigations VALUES (?,?,?,?)", (ident, _text(data, "title"), _text(data, "objective", 2000, False), _now()))
+                db.execute("INSERT INTO investigations (id,title,objective,created_at) VALUES (?,?,?,?)", (ident, _text(data, "title"), _text(data, "objective", 2000, False), _now()))
                 _audit(db, ident, "investigation_created", "investigation", ident)
                 return {"id": ident}
             if len(parts) == 6 and parts[:2] == ["api", "investigations"] and parts[3] == "imports" and parts[5] == "reviews":
                 inv, import_id = parts[2], parts[4]
-                _investigation(db, inv)
+                _investigation(db, inv, active=True)
                 _exists(db, "asset_imports", inv, import_id)
                 review_id = _id()
                 db.execute("INSERT INTO storage_reviews VALUES (?,?,?,?,?,?)", (review_id, inv, import_id,
@@ -376,7 +398,7 @@ class Service:
             if len(parts) != 4 or parts[:2] != ["api", "investigations"]:
                 raise ApiError(404, "Route not found")
             inv, kind = parts[2:]
-            _investigation(db, inv)
+            _investigation(db, inv, active=True)
             ident = _id()
             if kind == "sources":
                 db.execute("INSERT INTO sources VALUES (?,?,?,?,?,?,?)", (ident, inv, _text(data, "title"), _text(data, "creator", 300, False), _text(data, "locator", 1000, False), _text(data, "acquisition_method", 500), _now()))
@@ -405,6 +427,109 @@ class Service:
             _audit(db, inv, action, entity_type, ident)
             return {"id": ident}
 
+    def patch(self, path, data):
+        parts = path.strip("/").split("/")
+        if len(parts) not in (3, 5) or parts[:2] != ["api", "investigations"]:
+            raise ApiError(404, "Route not found")
+        inv = parts[2]
+        with db_session(self.root) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if len(parts) == 3:
+                old = dict(_investigation(db, inv))
+                if not data or set(data) - {"title", "objective", "archived"}:
+                    raise ApiError(400, "Invalid investigation changes")
+                if "archived" in data:
+                    if set(data) != {"archived"} or not isinstance(data["archived"], bool):
+                        raise ApiError(400, "Change archive status separately")
+                    if bool(old["archived_at"]) == data["archived"]:
+                        raise ApiError(409, "Investigation already has this archive status")
+                    db.execute("UPDATE investigations SET archived_at=? WHERE id=?",
+                               (_now() if data["archived"] else None, inv))
+                    action = "investigation_archived" if data["archived"] else "investigation_restored"
+                else:
+                    _investigation(db, inv, active=True)
+                    updates = {}
+                    if "title" in data:
+                        updates["title"] = _text(data, "title")
+                    if "objective" in data:
+                        updates["objective"] = _text(data, "objective", 2000, False)
+                    for key, value in updates.items():
+                        db.execute(f"UPDATE investigations SET {key}=? WHERE id=?", (value, inv))
+                    action = "investigation_updated"
+                new = dict(db.execute("SELECT * FROM investigations WHERE id=?", (inv,)).fetchone())
+                _history(db, inv, "investigation", inv, action, old, new)
+                _audit(db, inv, action, "investigation", inv)
+                return new
+            _investigation(db, inv, active=True)
+            kind, ident = parts[3:]
+            allowed = {
+                "sources": {"title", "creator", "locator", "acquisition_method"},
+                "evidence": {"title", "classification", "kind", "provenance_note"},
+                "hypotheses": {"statement", "test_criteria"},
+                "links": {"relation"},
+            }
+            table = "evidence_hypotheses" if kind == "links" else kind
+            if kind not in allowed or not data or set(data) - allowed[kind]:
+                raise ApiError(400, "Invalid record changes")
+            row = db.execute(f"SELECT * FROM {table} WHERE investigation_id=? AND id=?", (inv, ident)).fetchone()
+            if row is None:
+                raise ApiError(404, "Record not found in this investigation")
+            old = dict(row)
+            updates = {}
+            for key in data:
+                if key == "classification":
+                    updates[key] = _enum(data, key, CLASSES)
+                elif key == "kind":
+                    updates[key] = _enum(data, key, KINDS)
+                elif key == "relation":
+                    updates[key] = _enum(data, key, {"supports", "contradicts"})
+                else:
+                    limits = {"locator": 1000, "acquisition_method": 500,
+                              "provenance_note": 2000, "statement": 2000, "test_criteria": 2000}
+                    updates[key] = _text(data, key, limits.get(key, 300), key not in {"creator", "locator"})
+            if all(old[key] == value for key, value in updates.items()):
+                return old
+            for key, value in updates.items():
+                db.execute(f"UPDATE {table} SET {key}=? WHERE investigation_id=? AND id=?", (value, inv, ident))
+            new = dict(db.execute(f"SELECT * FROM {table} WHERE investigation_id=? AND id=?", (inv, ident)).fetchone())
+            entity_type = {"sources": "source", "evidence": "evidence", "hypotheses": "hypothesis", "links": "evidence_link"}[kind]
+            action = entity_type + "_updated"
+            _history(db, inv, entity_type, ident, action, old, new)
+            _audit(db, inv, action, entity_type, ident)
+            return new
+
+    def delete(self, path):
+        parts = path.strip("/").split("/")
+        if len(parts) != 5 or parts[:2] != ["api", "investigations"]:
+            raise ApiError(404, "Route not found")
+        inv, kind, ident = parts[2:]
+        tables = {"sources": "sources", "evidence": "evidence",
+                  "hypotheses": "hypotheses", "links": "evidence_hypotheses"}
+        if kind not in tables:
+            raise ApiError(404, "Route not found")
+        with db_session(self.root) as db:
+            db.execute("BEGIN IMMEDIATE")
+            _investigation(db, inv, active=True)
+            table = tables[kind]
+            row = db.execute(f"SELECT * FROM {table} WHERE investigation_id=? AND id=?", (inv, ident)).fetchone()
+            if row is None:
+                raise ApiError(404, "Record not found in this investigation")
+            dependencies = {
+                "sources": (("assets", "source_id"), ("asset_imports", "source_id"), ("evidence", "source_id")),
+                "evidence": (("evidence_hypotheses", "evidence_id"),),
+                "hypotheses": (("evidence_hypotheses", "hypothesis_id"),),
+                "links": (),
+            }
+            for related, column in dependencies[kind]:
+                if db.execute(f"SELECT 1 FROM {related} WHERE investigation_id=? AND {column}=?", (inv, ident)).fetchone():
+                    raise ApiError(409, "Remove dependent records first; original assets are retained")
+            entity_type = {"sources": "source", "evidence": "evidence", "hypotheses": "hypothesis", "links": "evidence_link"}[kind]
+            action = "evidence_unlinked" if kind == "links" else entity_type + "_deleted"
+            _history(db, inv, entity_type, ident, action, dict(row), None)
+            db.execute(f"DELETE FROM {table} WHERE investigation_id=? AND id=?", (inv, ident))
+            _audit(db, inv, action, entity_type, ident)
+            return {"id": ident, "deleted": True}
+
     def upload(self, inv, source_id, filename, mime, stream, length):
         if not isinstance(length, int) or length < 1 or length > MAX_ASSET:
             raise ApiError(413, "Asset must be between 1 byte and 20 MB")
@@ -413,7 +538,8 @@ class Service:
         if mime not in ("text/plain", "application/pdf", "image/png", "image/jpeg", "application/octet-stream"):
             raise ApiError(400, "Unsupported MIME type")
         with db_session(self.root) as db:
-            _investigation(db, inv)
+            db.execute("BEGIN IMMEDIATE")
+            _investigation(db, inv, active=True)
             _exists(db, "sources", inv, source_id)
             ident = _id()
             db.execute(
@@ -491,9 +617,12 @@ class Handler(BaseHTTPRequestHandler):
             path = urlsplit(self.path).path
             self._check(write, path.startswith("/api/"))
             if write:
-                if self.command != "POST":
+                if self.command == "DELETE":
+                    self._send(200, self.service.delete(path))
+                    return
+                if self.command not in ("POST", "PATCH"):
                     raise ApiError(405, "Method not allowed")
-                if path.startswith("/api/investigations/") and path.endswith("/assets"):
+                if self.command == "POST" and path.startswith("/api/investigations/") and path.endswith("/assets"):
                     parts = path.strip("/").split("/")
                     if len(parts) != 4:
                         raise ApiError(404, "Route not found")
@@ -517,8 +646,8 @@ class Handler(BaseHTTPRequestHandler):
                         raise ApiError(400, "Invalid JSON")
                     if not isinstance(data, dict):
                         raise ApiError(400, "JSON object required")
-                    result = self.service.post(path, data)
-                self._send(201, result)
+                    result = self.service.post(path, data) if self.command == "POST" else self.service.patch(path, data)
+                self._send(201 if self.command == "POST" else 200, result)
             elif path == "/":
                 page = (ROOT / "frontend" / "index.html").read_text()
                 self._send(200, page, "text/html; charset=utf-8")
@@ -545,6 +674,12 @@ class Handler(BaseHTTPRequestHandler):
         self._run()
 
     def do_POST(self):
+        self._run(True)
+
+    def do_PATCH(self):
+        self._run(True)
+
+    def do_DELETE(self):
         self._run(True)
 
 

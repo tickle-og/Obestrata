@@ -1,6 +1,6 @@
 # BME Investigation Lab
 
-A local, synthetic-data development foundation for evidence-led investigations. This milestone provides investigation, source, original asset, evidence, hypothesis, and evidence relationship records. It does **not** have the encryption, backup, or network isolation needed for real confidential research.
+A local, synthetic-data development foundation for evidence-led investigations. The UI supports investigation, source, original asset, evidence, hypothesis, and evidence relationship records, with metadata edits, guarded removal, and investigation archive/restore. It does **not** have the live-data encryption, operational backup validation, or network isolation needed for real confidential research.
 
 ## Run in WSL Bash
 
@@ -17,11 +17,11 @@ Open `http://127.0.0.1:8765/` in a browser on the same machine. Enter the **loca
 
 The service permits four simultaneous requests by default and closes idle socket reads after 15 seconds. If all slots are busy, a new request receives HTTP 503 and can be retried. `BME_MAX_CONNECTIONS` accepts 1–16; `BME_READ_TIMEOUT_SECONDS` accepts 1–120. These limits are intended for the current resource-constrained WSL machine.
 
-The sample workflow is: create an investigation; select it; create a source; import `/tmp/bme-synthetic-fixture.txt`; create evidence linked to its source and asset; choose `Synthetic` classification and record a provenance note; create a hypothesis; link evidence as supporting or contradictory; press **Verify original** to recalculate SHA-256. Reload or restart to check persistence. The original bytes live below `/tmp/bme-synthetic-work/workspaces/`, and SQLite metadata lives in the same external directory.
+The sample workflow is: create an investigation; select it; create a source; import `/tmp/bme-synthetic-fixture.txt`; create evidence linked to its source and asset; choose `Synthetic` classification and record a provenance note; create a hypothesis; link evidence as supporting or contradictory; press **Verify original** to recalculate SHA-256. Reload or restart to check persistence. The original bytes live below `/tmp/bme-synthetic-work/workspaces/`, and SQLite metadata lives in the same external directory. The [investigation workflow](docs/INVESTIGATION_WORKFLOW.md) explains the relationships, accepted formats, evidence kinds, and physical-material limits.
 
 On restart, the service finishes fully written imports whose size and checksum match the journal. The browser reports incomplete imports or untracked files without deleting their bytes. See [storage recovery](docs/STORAGE_RECOVERY.md) before changing any reported file.
 
-The **Interrupted imports** panel records append-only review decisions and notes without deleting or moving bytes. The **Audit history** panel lists recent investigation actions. An offline encrypted backup and verified restore are available for synthetic data only; see [backup and restore](docs/BACKUP_AND_RESTORE.md).
+The **Interrupted imports** panel records append-only review decisions and notes without deleting or moving bytes. The **Audit history** panel lists recent actions; **Record change history** retains prior and new metadata values. **Remove from active list** archives an investigation and keeps its data on disk; restore it from the same panel. Original files cannot be edited or deleted in the UI. An offline encrypted backup and verified restore are available for synthetic data only; see [backup and restore](docs/BACKUP_AND_RESTORE.md).
 
 Run checks in WSL Bash:
 

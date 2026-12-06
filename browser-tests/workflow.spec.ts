@@ -134,5 +134,49 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#review-form button').click();
   await expect(page.locator('#imports-list')).toContainText('Synthetic review: re-import later');
   await expect(page.locator('#audit-list')).toContainText('import_reviewed');
+
+  await page.locator('#sources-list .record').getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#edit-dialog input[name="title"]').fill('Invented source revised');
+  await page.locator('#edit-form').getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.locator('#sources-list')).toContainText('Invented source revised');
+
+  await page.locator('#evidence-list .record').getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#edit-dialog input[name="title"]').fill('Revised observation');
+  await page.locator('#edit-form').getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.locator('#evidence-list')).toContainText('Revised observation');
+
+  await page.locator('#hypotheses-list .record').getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#edit-dialog textarea[name="statement"]').fill('Revised hypothesis');
+  await page.locator('#edit-form').getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.locator('#hypotheses-list')).toContainText('Revised hypothesis');
+
+  await page.locator('#links-list .record').getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#edit-dialog select[name="relation"]').selectOption('contradicts');
+  await page.locator('#edit-form').getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.locator('#links-list')).toContainText('contradicts');
+
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#links-list .record').getByRole('button', { name: 'Remove link' }).click();
+  await expect(page.locator('#links-list')).toContainText('None yet.');
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#evidence-list .record').getByRole('button', { name: 'Delete' }).click();
+  await expect(page.locator('#evidence-list')).toContainText('None yet.');
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#hypotheses-list .record').getByRole('button', { name: 'Delete' }).click();
+  await expect(page.locator('#hypotheses-list')).toContainText('None yet.');
+  await expect(page.locator('#sources-list .record').getByRole('button', { name: 'Delete' })).toHaveCount(0);
+  await expect(page.locator('#history-list')).toContainText('evidence_deleted');
+
+  await page.getByRole('button', { name: 'Edit details' }).click();
+  await page.locator('#edit-dialog input[name="title"]').fill('Synthetic browser case revised');
+  await page.locator('#edit-form').getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.locator('#investigation-select')).toContainText('Synthetic browser case revised');
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Remove from active list' }).click();
+  await expect(page.locator('#workspace')).toBeHidden();
+  await expect(page.locator('#archived-list')).toContainText('Synthetic browser case revised');
+  await page.locator('#archived-list').getByRole('button', { name: 'Restore' }).click();
+  await expect(page.locator('#workspace')).toBeVisible();
+  await expect(page.locator('#history-list')).toContainText('investigation_archived');
   expect(remoteRequests).toEqual([]);
 });

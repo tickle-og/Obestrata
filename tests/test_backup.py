@@ -9,7 +9,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-from backend.app import Service, load_config
+from backend.app import SCHEMA_VERSION, Service, load_config
 from backend.backup import BackupError, FORMAT, _extract_verified, _gpg, create_backup, restore_backup
 
 
@@ -76,7 +76,7 @@ class BackupTests(unittest.TestCase):
     def test_unsafe_archive_path_is_rejected(self):
         name = "workspaces/../escape"
         payload = b"synthetic"
-        manifest = {"format": FORMAT, "schema": 3, "files": {
+        manifest = {"format": FORMAT, "schema": SCHEMA_VERSION, "files": {
             "bme.sqlite3": {"size": 1, "sha256": hashlib.sha256(b"x").hexdigest()},
             name: {"size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}}}
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-archive-test-") as tmp:
@@ -106,6 +106,29 @@ class BackupTests(unittest.TestCase):
                    "ALLOW_EXTERNAL_TELEMETRY": "false", "BME_SYNTHETIC_ONLY": "true"}
             with self.assertRaisesRegex(ValueError, "Restore is incomplete"):
                 load_config(env)
+
+    def test_schema_three_archive_restores_then_migrates_on_launch(self):
+        with tempfile.TemporaryDirectory(prefix="bme-synthetic-legacy-archive-") as tmp:
+            work = Path(tmp)
+            database = work / "bme.sqlite3"
+            migration_dir = Path(__file__).resolve().parents[1] / "backend"
+            with sqlite3.connect(database) as db:
+                for name in ("001_initial.sql", "002_import_journal.sql", "003_reviews_audit.sql"):
+                    db.executescript((migration_dir / name).read_text())
+                db.execute("INSERT INTO investigations VALUES (?,?,?,?)", ("a" * 32, "Synthetic legacy case", "Created for test", 1))
+            payload = database.read_bytes()
+            manifest = {"format": FORMAT, "schema": 3, "files": {
+                "bme.sqlite3": {"size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}}}
+            plain = work / "legacy.zip"
+            with zipfile.ZipFile(plain, "w", compression=zipfile.ZIP_STORED) as archive:
+                archive.writestr("bme.sqlite3", payload)
+                archive.writestr("manifest.json", json.dumps(manifest))
+            _gpg(plain, self.archive, self.password, False, work / "gnupg")
+            restore_backup(self.archive, self.restored, self.password)
+            restored = Service(self.restored)
+            self.assertEqual(restored.get("/api/investigations")[0]["title"], "Synthetic legacy case")
+            with sqlite3.connect(self.restored / "bme.sqlite3") as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
 
 
 if __name__ == "__main__":

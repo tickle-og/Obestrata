@@ -76,13 +76,14 @@ class AppTests(unittest.TestCase):
         stored.write_bytes(b"tampered")
         self.assertFalse(restarted.get(f"/api/investigations/{inv}/assets/{asset['id']}/verify")["matches"])
         with connect(self.root) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
 
     def test_migrations_are_atomic_and_adopt_complete_legacy_schema(self):
         migration_dir = Path(__file__).resolve().parents[1] / "backend"
         first = (migration_dir / "001_initial.sql").read_text()
         second = (migration_dir / "002_import_journal.sql").read_text()
         third = (migration_dir / "003_reviews_audit.sql").read_text()
+        fourth = (migration_dir / "004_record_changes.sql").read_text()
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-") as tmp:
             root = Path(tmp)
             db_path = root / "bme.sqlite3"
@@ -99,7 +100,7 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
             Service(root)
             with sqlite3.connect(db_path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='asset_imports'").fetchone()[0], 1)
                 self.assertEqual(db.execute("SELECT title FROM investigations").fetchone()[0], "Synthetic legacy case")
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-v3-") as tmp:
@@ -116,7 +117,23 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='audit_events'").fetchone()[0], 0)
             Service(root)
             with sqlite3.connect(db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+        with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-v4-") as tmp:
+            root = Path(tmp)
+            db_path = root / "bme.sqlite3"
+            db = sqlite3.connect(db_path)
+            db.executescript(first)
+            db.executescript(second)
+            db.executescript(third)
+            with self.assertRaises(sqlite3.OperationalError):
+                db.executescript(fourth.replace("COMMIT;", "SELECT missing_function();\nCOMMIT;"))
+            db.close()
+            with sqlite3.connect(db_path) as db:
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='record_history'").fetchone()[0], 0)
+            Service(root)
+            with sqlite3.connect(db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-v2-") as tmp:
             root = Path(tmp)
             db_path = root / "bme.sqlite3"
@@ -130,7 +147,7 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='asset_imports'").fetchone()[0], 0)
             Service(root)
             with sqlite3.connect(db_path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
 
     def test_unknown_partial_schema_is_left_untouched(self):
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-partial-") as tmp:
@@ -212,6 +229,69 @@ class AppTests(unittest.TestCase):
             with self.assertRaises(sqlite3.IntegrityError):
                 db.execute("DELETE FROM storage_reviews WHERE id=?", (reviews[0]["id"],))
 
+    def test_investigation_edit_archive_restore_keeps_data_and_history(self):
+        inv = self.service.post("/api/investigations", {"title": "Synthetic test", "objective": "Draft"})["id"]
+        source = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
+        changed = self.service.patch(f"/api/investigations/{inv}", {"title": "Synthetic revised", "objective": "Revised scope"})
+        self.assertEqual(changed["title"], "Synthetic revised")
+        self.assertIsNotNone(self.service.patch(f"/api/investigations/{inv}", {"archived": True})["archived_at"])
+        self.assertEqual(len(self.service.get(f"/api/investigations/{inv}/sources")), 1)
+        for operation in (
+            lambda: self.service.post(f"/api/investigations/{inv}/hypotheses", {"statement": "Invented", "test_criteria": "Check"}),
+            lambda: self.service.patch(f"/api/investigations/{inv}/sources/{source}", {"title": "Changed"}),
+            lambda: self.service.delete(f"/api/investigations/{inv}/sources/{source}"),
+        ):
+            with self.assertRaises(ApiError) as error:
+                operation()
+            self.assertEqual(error.exception.code, 409)
+        self.assertIsNone(self.service.patch(f"/api/investigations/{inv}", {"archived": False})["archived_at"])
+        self.assertEqual(self.service.get(f"/api/investigations/{inv}")["title"], "Synthetic revised")
+        events = self.service.get(f"/api/investigations/{inv}/audit")
+        self.assertIn("investigation_archived", [row["action"] for row in events])
+        history = self.service.get(f"/api/investigations/{inv}/history")
+        self.assertEqual(len(history), 3)
+        self.assertEqual(json.loads(history[-1]["before_json"])["title"], "Synthetic test")
+        with connect(self.root) as db:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("DELETE FROM record_history WHERE id=?", (history[0]["id"],))
+
+    def test_edit_and_delete_guard_references_and_preserve_prior_values(self):
+        inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]
+        other = self.service.post("/api/investigations", {"title": "Other case"})["id"]
+        unused = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Unused", "acquisition_method": "Created"})["id"]
+        source = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
+        asset = self.service.upload(inv, source, "fixture.txt", "text/plain", io.BytesIO(b"synthetic"), 9)["id"]
+        evidence = self.service.post(f"/api/investigations/{inv}/evidence", {"source_id": source, "asset_id": asset,
+            "title": "Observation", "provenance_note": "Original synthetic note", "classification": "synthetic"})["id"]
+        hypothesis = self.service.post(f"/api/investigations/{inv}/hypotheses", {"statement": "Invented", "test_criteria": "Compare"})["id"]
+        link = self.service.post(f"/api/investigations/{inv}/links", {"evidence_id": evidence, "hypothesis_id": hypothesis, "relation": "supports"})["id"]
+        self.assertEqual(self.service.patch(f"/api/investigations/{inv}/sources/{source}", {"creator": "Synthetic author"})["creator"], "Synthetic author")
+        self.assertEqual(self.service.patch(f"/api/investigations/{inv}/evidence/{evidence}", {"title": "Revised observation"})["title"], "Revised observation")
+        self.assertEqual(self.service.patch(f"/api/investigations/{inv}/hypotheses/{hypothesis}", {"test_criteria": "Revised test"})["test_criteria"], "Revised test")
+        self.assertEqual(self.service.patch(f"/api/investigations/{inv}/links/{link}", {"relation": "contradicts"})["relation"], "contradicts")
+        for path in (f"sources/{source}", f"evidence/{evidence}", f"hypotheses/{hypothesis}"):
+            with self.assertRaises(ApiError) as error:
+                self.service.delete(f"/api/investigations/{inv}/{path}")
+            self.assertEqual(error.exception.code, 409)
+        with self.assertRaises(ApiError):
+            self.service.patch(f"/api/investigations/{other}/evidence/{evidence}", {"title": "Wrong workspace"})
+        with self.assertRaises(ApiError):
+            self.service.delete(f"/api/investigations/{other}/sources/{source}")
+        with self.assertRaises(ApiError):
+            self.service.patch(f"/api/investigations/{inv}/evidence/{evidence}", {"asset_id": asset})
+        with self.assertRaises(ApiError):
+            self.service.delete(f"/api/investigations/{inv}/assets/{asset}")
+        self.service.delete(f"/api/investigations/{inv}/links/{link}")
+        self.service.delete(f"/api/investigations/{inv}/evidence/{evidence}")
+        self.service.delete(f"/api/investigations/{inv}/hypotheses/{hypothesis}")
+        self.service.delete(f"/api/investigations/{inv}/sources/{unused}")
+        self.assertEqual(self.service.get(f"/api/investigations/{inv}/links"), [])
+        self.assertEqual(self.service.get(f"/api/investigations/{inv}/assets")[0]["id"], asset)
+        history = self.service.get(f"/api/investigations/{inv}/history")
+        self.assertEqual(len(history), 8)
+        self.assertEqual(json.loads(next(row for row in history if row["action"] == "evidence_deleted")["before_json"])["title"], "Revised observation")
+        self.assertEqual(self.service.get(f"/api/investigations/{inv}/history?page=1"), [])
+
     def test_mismatched_or_symlinked_stage_is_not_adopted(self):
         inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]
         src = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
@@ -273,6 +353,19 @@ class AppTests(unittest.TestCase):
         self.assertEqual(call("POST", {"Content-Type": "application/json", "Origin": "https://untrusted.invalid", "X-BME-Token": "test-token"}), 403)
         self.assertEqual(call("POST", {"Content-Type": "application/json", "Origin": origin, "X-BME-Token": "test-token", "Host": "untrusted.invalid"}), 403)
         self.assertEqual(call("POST", {"Content-Type": "application/json", "Origin": origin, "X-BME-Token": "test-token"}), 201)
+        inv = self.service.post("/api/investigations", {"title": "Synthetic protected case"})["id"]
+        source = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
+        for method, path, body in (
+            ("PATCH", f"/api/investigations/{inv}", b'{"title":"Unauthorized"}'),
+            ("DELETE", f"/api/investigations/{inv}/sources/{source}", None),
+        ):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port)
+            connection.request(method, path, body=body, headers={"Origin": origin, "Content-Type": "application/json"})
+            response = connection.getresponse()
+            self.assertEqual(response.status, 403)
+            response.read(); connection.close()
+        self.assertEqual(self.service.get(f"/api/investigations/{inv}")["title"], "Synthetic protected case")
+        self.assertEqual(len(self.service.get(f"/api/investigations/{inv}/sources")), 1)
 
     def test_connection_limit_and_idle_timeout(self):
         handler = type("TestHandler", (Handler,), {"service": self.service, "token": "test-token", "port": 0})
