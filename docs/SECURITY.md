@@ -7,13 +7,14 @@
 - Per-investigation asset folders, backend ownership checks, composite foreign keys.
 - Generated storage filenames; original filenames only stored as metadata; path traversal and symlink checks.
 - 20 MiB upload and 64 KiB JSON limits; bounded streaming and SHA-256 integrity verification.
+- Atomic schema-version migrations, an import journal, checksummed restart recovery, and a single-instance data-directory lock. Incomplete or mismatched bytes are preserved and reported.
 - Loopback bind; Host and Origin checks; random write token; no CORS grants; restrictive CSP and local assets.
 - No telemetry, external provider, map tile, model, or package request in the application. Provider request route denies all requests.
 - Server access logs suppress paths, payloads, headers, and content; client displays API errors without sending them elsewhere.
 
 ## Limits and real-data gate
 
-SQLite and originals are **unencrypted**. There is no backup/restore, export, user authentication, local process isolation, OS firewall or network namespace enforcement, malware scanning, robust file-type inspection, or constrained document parser. A local process with the same account can read the data directory; filesystem permissions do not protect against that process. The HTTP process uses threads without a strict global thread cap and has no long-running job system. Symlink checks and path creation are not fully race-free against a malicious same-user process. The original file may remain if the process crashes between writing it and committing metadata; recovery tooling is pending. Browser origin/token controls are not a substitute for user authentication.
+SQLite and originals are **unencrypted**. There is no backup/restore, export, user authentication, local process isolation, OS firewall or network namespace enforcement, malware scanning, robust file-type inspection, or constrained document parser. A local process with the same account can read the data directory; filesystem permissions do not protect against that process. The HTTP process uses threads without a strict global thread cap and has no long-running job system. Symlink checks and path creation are not fully race-free against a malicious same-user process. The recovery journal cannot prove the completeness of an unsealed upload; such bytes remain for manual review. Legacy files without a journal row are reported as untracked and not deleted. Browser origin/token controls are not a substitute for user authentication.
 
 Do not introduce real research until encryption at rest, encrypted and restored backups, operational access controls, file handling hardening, and independent outbound isolation are designed, implemented, and verified. Evaluate established encryption software rather than making custom cryptography. A future external operation must require scoped human authorization for destination, purpose, data category, operation, duration, investigation, risk, and cost. Agents must never self-authorize. Map tiles and searches can disclose research even without uploading a document.
 

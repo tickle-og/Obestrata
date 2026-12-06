@@ -106,4 +106,14 @@ el<HTMLFormElement>('asset-form').addEventListener('submit', async event => {
   } catch (error) { showError(error); }
 });
 selected.addEventListener('change', () => { refreshWorkspace().catch(showError); });
-refreshInvestigations().catch(showError);
+async function initialize() {
+  await refreshInvestigations();
+  const health = await request<{ recovery: { recovered: number; pending: number; orphaned: number } }>('/api/health');
+  const { recovered, pending, orphaned } = health.recovery;
+  if (pending || orphaned) {
+    setMessage(`Storage review needed: ${pending} interrupted import(s), ${orphaned} untracked file(s). Originals were retained. See the recovery instructions.`);
+  } else if (recovered) {
+    setMessage(`Recovered ${recovered} interrupted import(s). Verify the original checksums.`);
+  }
+}
+initialize().catch(showError);

@@ -17,6 +17,8 @@ Open `http://127.0.0.1:8765/` in a browser on the same machine. To stop, press *
 
 The sample workflow is: create an investigation; select it; create a source; import `/tmp/bme-synthetic-fixture.txt`; create evidence linked to its source and asset; choose `Synthetic` classification and record a provenance note; create a hypothesis; link evidence as supporting or contradictory; press **Verify original** to recalculate SHA-256. Reload or restart to check persistence. The original bytes live below `/tmp/bme-synthetic-work/workspaces/`, and SQLite metadata lives in the same external directory.
 
+On restart, the service finishes fully written imports whose size and checksum match the journal. The browser reports incomplete imports or untracked files without deleting their bytes. See [storage recovery](docs/STORAGE_RECOVERY.md) before changing any reported file.
+
 Run checks in WSL Bash:
 
 ```bash

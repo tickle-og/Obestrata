@@ -3,13 +3,15 @@ import http.client
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
-from backend.app import ApiError, Handler, Service, connect, load_config
+from backend.app import ApiError, Handler, Service, _single_instance, connect, load_config
 
 
 class AppTests(unittest.TestCase):
@@ -66,7 +68,119 @@ class AppTests(unittest.TestCase):
         stored.write_bytes(b"tampered")
         self.assertFalse(restarted.get(f"/api/investigations/{inv}/assets/{asset['id']}/verify")["matches"])
         with connect(self.root) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+
+    def test_migrations_are_atomic_and_adopt_complete_legacy_schema(self):
+        migration_dir = Path(__file__).resolve().parents[1] / "backend"
+        first = (migration_dir / "001_initial.sql").read_text()
+        second = (migration_dir / "002_import_journal.sql").read_text()
+        with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-") as tmp:
+            root = Path(tmp)
+            db_path = root / "bme.sqlite3"
+            db = sqlite3.connect(db_path)
+            with self.assertRaises(sqlite3.OperationalError):
+                db.executescript(first.replace("COMMIT;", "SELECT missing_function();\nCOMMIT;"))
+            db.close()  # An interrupted connection rolls the uncommitted schema back.
+            with sqlite3.connect(db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").fetchone()[0], 0)
+                db.executescript(first.replace("PRAGMA user_version=1;", ""))
+                db.execute("INSERT INTO investigations VALUES (?,?,?,?)", ("a" * 32, "Synthetic legacy case", "Test", 1))
+                db.commit()
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
+            Service(root)
+            db = sqlite3.connect(db_path)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='asset_imports'").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT title FROM investigations").fetchone()[0], "Synthetic legacy case")
+            db.execute("DROP TABLE asset_imports")
+            db.execute("PRAGMA user_version=1")
+            db.commit()
+            with self.assertRaises(sqlite3.OperationalError):
+                db.executescript(second.replace("COMMIT;", "SELECT missing_function();\nCOMMIT;"))
+            db.close()
+            with sqlite3.connect(db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='asset_imports'").fetchone()[0], 0)
+            Service(root)
+            with sqlite3.connect(db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+
+    def test_unknown_partial_schema_is_left_untouched(self):
+        with tempfile.TemporaryDirectory(prefix="bme-synthetic-partial-") as tmp:
+            root = Path(tmp)
+            db_path = root / "bme.sqlite3"
+            with sqlite3.connect(db_path) as db:
+                db.execute("CREATE TABLE investigations (unexpected TEXT)")
+            with self.assertRaisesRegex(ValueError, "Unrecognized version-zero"):
+                Service(root)
+            with sqlite3.connect(db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT sql FROM sqlite_schema WHERE name='investigations'").fetchone()[0],
+                                 "CREATE TABLE investigations (unexpected TEXT)")
+
+    def test_recover_sealed_stage_and_published_file(self):
+        inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]
+        src = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
+        body = b"Synthetic original bytes"
+        for interrupted_step in ("_publish", "_finalize_import"):
+            with patch("backend.app." + interrupted_step, side_effect=OSError("simulated interruption")):
+                with self.assertRaises(OSError):
+                    self.service.upload(inv, src, "fixture.txt", "text/plain", io.BytesIO(body), len(body))
+            with connect(self.root) as db:
+                row = db.execute("SELECT id FROM asset_imports").fetchone()
+                self.assertIsNotNone(row)
+                ident = row["id"]
+            restarted = Service(self.root)
+            self.assertEqual(restarted.recovery["recovered"], 1)
+            self.assertEqual(restarted.recovery["pending"], 0)
+            self.assertEqual(restarted.recovery["orphaned"], 0)
+            self.assertEqual((self.root / "workspaces" / inv / "assets" / (ident + ".blob")).read_bytes(), body)
+            self.assertTrue(restarted.get(f"/api/investigations/{inv}/assets/{ident}/verify")["matches"])
+
+    def test_incomplete_upload_and_orphan_are_preserved_and_reported(self):
+        inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]
+        src = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
+        with self.assertRaises(ApiError):
+            self.service.upload(inv, src, "fixture.txt", "text/plain", io.BytesIO(b"short"), 10)
+        with connect(self.root) as db:
+            ident = db.execute("SELECT id FROM asset_imports").fetchone()[0]
+        stage = self.root / "workspaces" / inv / "staging" / (ident + ".part")
+        self.assertEqual(stage.read_bytes(), b"short")
+        orphan = self.root / "workspaces" / inv / "assets" / ("f" * 32 + ".blob")
+        orphan.write_bytes(b"older synthetic original")
+        restarted = Service(self.root)
+        self.assertEqual(restarted.recovery["pending"], 1)
+        self.assertEqual(restarted.recovery["orphaned"], 1)
+        self.assertEqual(stage.read_bytes(), b"short")
+        self.assertEqual(orphan.read_bytes(), b"older synthetic original")
+
+    def test_mismatched_or_symlinked_stage_is_not_adopted(self):
+        inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]
+        src = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
+        with patch("backend.app._publish", side_effect=OSError("simulated interruption")):
+            with self.assertRaises(OSError):
+                self.service.upload(inv, src, "fixture.txt", "text/plain", io.BytesIO(b"original"), 8)
+        with connect(self.root) as db:
+            ident = db.execute("SELECT id FROM asset_imports").fetchone()[0]
+        stage = self.root / "workspaces" / inv / "staging" / (ident + ".part")
+        stage.write_bytes(b"modified")
+        restarted = Service(self.root)
+        self.assertEqual(restarted.recovery["pending"], 1)
+        self.assertEqual(restarted.get(f"/api/investigations/{inv}/assets"), [])
+        sentinel = self.root / "synthetic-sentinel.txt"
+        sentinel.write_bytes(b"do not read this")
+        stage.unlink()
+        stage.symlink_to(sentinel)
+        restarted = Service(self.root)
+        self.assertEqual(restarted.recovery["pending"], 1)
+        self.assertEqual(sentinel.read_bytes(), b"do not read this")
+
+    def test_one_server_per_data_directory(self):
+        with _single_instance(self.root):
+            with self.assertRaises(SystemExit):
+                with _single_instance(self.root):
+                    pass
 
     def test_upload_validation_and_symlink_escape(self):
         inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]

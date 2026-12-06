@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import fcntl
 import json
 import os
 import re
@@ -14,10 +15,12 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_JSON = 64 * 1024
 MAX_ASSET = 20 * 1024 * 1024
+SCHEMA_VERSION = 2
 CLASSES = {"public", "internal", "confidential", "restricted", "synthetic"}
 KINDS = {"fact", "observation", "inference", "speculation", "contradiction", "unknown", "disproven"}
 
@@ -67,7 +70,25 @@ def connect(root: Path):
     db = sqlite3.connect(root / "bme.sqlite3", timeout=5)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA synchronous=FULL")
     return db
+
+
+@contextmanager
+def db_session(root: Path):
+    db = connect(root)
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def _schema_catalog(db):
+    return db.execute(
+        "SELECT type,name,tbl_name,sql FROM sqlite_schema "
+        "WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+    ).fetchall()
 
 
 def migrate(root: Path):
@@ -75,15 +96,107 @@ def migrate(root: Path):
     db = connect(root)
     try:
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version > 1:
+        if version > SCHEMA_VERSION:
             raise ValueError("Database schema is newer than this application")
         if version == 0:
-            db.executescript((ROOT / "backend" / "001_initial.sql").read_text())
-            db.execute("PRAGMA user_version=1")
-            db.commit()
+            initial = (ROOT / "backend" / "001_initial.sql").read_text()
+            existing = _schema_catalog(db)
+            if existing:
+                # The first release committed the schema before setting user_version.
+                # Adopt only an exact copy of that complete schema; partial or foreign
+                # databases require manual review rather than an unsafe repair.
+                expected = sqlite3.connect(":memory:")
+                try:
+                    expected.executescript(initial)
+                    if [tuple(r) for r in existing] != [tuple(r) for r in _schema_catalog(expected)]:
+                        raise ValueError("Unrecognized version-zero database schema; no changes made")
+                finally:
+                    expected.close()
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("PRAGMA user_version=1")
+                db.commit()
+            else:
+                db.executescript(initial)
+            version = 1
+        if version == 1:
+            db.executescript((ROOT / "backend" / "002_import_journal.sql").read_text())
     finally:
         db.close()
     os.chmod(root / "bme.sqlite3", 0o600)
+
+
+def _fsync_dir(path: Path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _digest_file(path: Path, expected_size: int):
+    _no_symlinks(path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size != expected_size:
+            return None
+        digest = hashlib.sha256()
+        with os.fdopen(fd, "rb", closefd=False) as src:
+            for chunk in iter(lambda: src.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
+def _asset_paths(root: Path, inv: str, ident: str):
+    if not re.fullmatch(r"[0-9a-f]{32}", inv) or not re.fullmatch(r"[0-9a-f]{32}", ident):
+        raise ValueError("Invalid stored asset identifier")
+    workspace = root / "workspaces" / inv
+    return workspace / "staging" / (ident + ".part"), workspace / "assets" / (ident + ".blob")
+
+
+def _publish(stage: Path, target: Path, expected_size: int, expected_sha256: str):
+    # A hard link publishes a complete file without replacing an existing path.
+    # A crash can leave either name; the import journal resolves both cases.
+    if _digest_file(stage, expected_size) != expected_sha256:
+        raise ValueError("Staged original failed integrity verification")
+    os.link(stage, target, follow_symlinks=False)
+    _fsync_dir(target.parent)
+    stage.unlink()
+    _fsync_dir(stage.parent)
+
+
+@contextmanager
+def _single_instance(root: Path):
+    fd = os.open(root / ".bme.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise SystemExit("Another BME process is using this synthetic data directory") from exc
+        yield
+    finally:
+        os.close(fd)
+
+
+def _finalize_import(root: Path, ident: str):
+    with db_session(root) as db:
+        row = db.execute("SELECT * FROM asset_imports WHERE id=? AND sha256 IS NOT NULL", (ident,)).fetchone()
+        if row is None:
+            raise ValueError("Sealed import journal entry is missing")
+        _, target = _asset_paths(root, row["investigation_id"], row["id"])
+        if _digest_file(target, row["size"]) != row["sha256"]:
+            raise ValueError("Published original failed integrity verification")
+        db.execute(
+            "INSERT INTO assets VALUES (?,?,?,?,?,?,?,?,?)",
+            (row["id"], row["investigation_id"], row["source_id"], row["original_filename"],
+             row["mime_type"], row["size"], row["sha256"], "original", row["created_at"]),
+        )
+        db.execute("DELETE FROM asset_imports WHERE id=?", (ident,))
 
 
 def _id():
@@ -127,12 +240,60 @@ class Service:
     def __init__(self, root: Path):
         self.root = root
         migrate(root)
+        self.recovery = self.recover_imports()
+
+    def recover_imports(self):
+        """Finish sealed imports; retain incomplete or mismatched bytes for review."""
+        report = {"recovered": 0, "pending": 0, "orphaned": 0}
+        with db_session(self.root) as db:
+            pending = [dict(row) for row in db.execute("SELECT * FROM asset_imports ORDER BY created_at,id")]
+        for row in pending:
+            if not row["sha256"]:
+                continue
+            try:
+                stage, target = _asset_paths(self.root, row["investigation_id"], row["id"])
+                target_hash = _digest_file(target, row["size"])
+                if target_hash != row["sha256"]:
+                    if target.exists() or _digest_file(stage, row["size"]) != row["sha256"]:
+                        continue
+                    _safe_dir(target.parent)
+                    _publish(stage, target, row["size"], row["sha256"])
+                _finalize_import(self.root, row["id"])
+                # A crash between publishing a hard link and removing the staged
+                # name can leave two links to the same original bytes.
+                if stage.exists() and _digest_file(stage, row["size"]) == row["sha256"]:
+                    stage.unlink()
+                    _fsync_dir(stage.parent)
+                report["recovered"] += 1
+            except (OSError, ValueError, sqlite3.Error):
+                # Do not delete or replace bytes that could be the only original.
+                continue
+        with db_session(self.root) as db:
+            report["pending"] = db.execute("SELECT COUNT(*) FROM asset_imports").fetchone()[0]
+            for inv_row in db.execute("SELECT id FROM investigations"):
+                inv = inv_row["id"]
+                workspace = self.root / "workspaces" / inv
+                for kind, suffix in (("assets", ".blob"), ("staging", ".part")):
+                    folder = workspace / kind
+                    _no_symlinks(folder)
+                    if not folder.exists():
+                        continue
+                    for entry in folder.iterdir():
+                        name = entry.name
+                        if not re.fullmatch(r"[0-9a-f]{32}" + re.escape(suffix), name):
+                            report["orphaned"] += 1
+                            continue
+                        ident = name[:32]
+                        table = "assets" if kind == "assets" else "asset_imports"
+                        if not db.execute(f"SELECT 1 FROM {table} WHERE investigation_id=? AND id=?", (inv, ident)).fetchone():
+                            report["orphaned"] += 1
+        return report
 
     def get(self, path):
         parts = path.strip("/").split("/")
-        with connect(self.root) as db:
+        with db_session(self.root) as db:
             if parts == ["api", "health"]:
-                return {"status": "ok", "schema": 1, "mode": "synthetic-only"}
+                return {"status": "ok", "schema": SCHEMA_VERSION, "mode": "synthetic-only", "recovery": self.recovery}
             if parts == ["api", "investigations"]:
                 return _rows(db, "SELECT * FROM investigations ORDER BY created_at DESC")
             if len(parts) >= 3 and parts[:2] == ["api", "investigations"]:
@@ -164,7 +325,7 @@ class Service:
         parts = path.strip("/").split("/")
         if parts == ["api", "provider-requests"]:
             raise ApiError(403, "External provider operations are disabled")
-        with connect(self.root) as db:
+        with db_session(self.root) as db:
             if parts == ["api", "investigations"]:
                 ident = _id()
                 db.execute("INSERT INTO investigations VALUES (?,?,?,?)", (ident, _text(data, "title"), _text(data, "objective", 2000, False), _now()))
@@ -201,32 +362,36 @@ class Service:
             raise ApiError(400, "Unsafe filename")
         if mime not in ("text/plain", "application/pdf", "image/png", "image/jpeg", "application/octet-stream"):
             raise ApiError(400, "Unsupported MIME type")
-        with connect(self.root) as db:
+        with db_session(self.root) as db:
             _investigation(db, inv)
             _exists(db, "sources", inv, source_id)
             ident = _id()
-            folder = self.root / "workspaces" / inv / "assets"
-            _safe_dir(folder)
-            target = folder / (ident + ".blob")
-            digest = hashlib.sha256()
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            try:
-                with os.fdopen(fd, "wb") as dst:
-                    remaining = length
-                    while remaining:
-                        chunk = stream.read(min(65536, remaining))
-                        if not chunk:
-                            raise ApiError(400, "Incomplete upload")
-                        dst.write(chunk)
-                        digest.update(chunk)
-                        remaining -= len(chunk)
-                    dst.flush()
-                    os.fsync(dst.fileno())
-                db.execute("INSERT INTO assets VALUES (?,?,?,?,?,?,?,?,?)", (ident, inv, source_id, filename, mime, length, digest.hexdigest(), "original", _now()))
-            except Exception:
-                target.unlink(missing_ok=True)
-                raise
-            return {"id": ident, "sha256": digest.hexdigest(), "size": length}
+            db.execute(
+                "INSERT INTO asset_imports VALUES (?,?,?,?,?,?,?,?)",
+                (ident, inv, source_id, filename, mime, length, None, _now()),
+            )
+        stage, target = _asset_paths(self.root, inv, ident)
+        _safe_dir(stage.parent)
+        _safe_dir(target.parent)
+        digest = hashlib.sha256()
+        fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as dst:
+            remaining = length
+            while remaining:
+                chunk = stream.read(min(65536, remaining))
+                if not chunk:
+                    raise ApiError(400, "Incomplete upload; staged bytes retained for review")
+                dst.write(chunk)
+                digest.update(chunk)
+                remaining -= len(chunk)
+            dst.flush()
+            os.fsync(dst.fileno())
+        _fsync_dir(stage.parent)
+        with db_session(self.root) as db:
+            db.execute("UPDATE asset_imports SET sha256=? WHERE id=?", (digest.hexdigest(), ident))
+        _publish(stage, target, length, digest.hexdigest())
+        _finalize_import(self.root, ident)
+        return {"id": ident, "sha256": digest.hexdigest(), "size": length}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -328,19 +493,20 @@ def main():
     port = int(os.environ.get("BME_PORT", "8765"))
     if not 1024 <= port <= 65535:
         raise ValueError("BME_PORT must be 1024-65535")
-    service = Service(root)
-    handler = type("LocalHandler", (Handler,), {"service": service, "token": secrets.token_urlsafe(32), "port": port})
-    try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), handler)
-    except OSError as exc:
-        raise SystemExit(f"Cannot bind 127.0.0.1:{port}; check whether the port is already in use") from exc
-    print(f"BME synthetic development server: http://127.0.0.1:{port}/", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    with _single_instance(root):
+        service = Service(root)
+        handler = type("LocalHandler", (Handler,), {"service": service, "token": secrets.token_urlsafe(32), "port": port})
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+        except OSError as exc:
+            raise SystemExit(f"Cannot bind 127.0.0.1:{port}; check whether the port is already in use") from exc
+        print(f"BME synthetic development server: http://127.0.0.1:{port}/", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
 
 
 if __name__ == "__main__":

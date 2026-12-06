@@ -6,6 +6,8 @@ The launch script intentionally ignores `.env` and requires `BME_SYNTHETIC_DIR`;
 
 Tests: `python3 -m unittest discover -s tests -v` and `/usr/bin/tsc -p frontend/tsconfig.json --noEmit`. Tests use temporary directories only. HTTP tests bind to loopback, which a restricted sandbox may deny. For a manual smoke test, open the local address shown by the launcher and follow the README workflow.
 
+Version-1 databases migrate to version 2 on startup. The application takes a lock on its synthetic data directory, so stop the running instance before launching another with the same directory. If the browser reports interrupted imports or untracked files, follow `STORAGE_RECOVERY.md`; the app retains those bytes and does not automatically delete them.
+
 Rollback code changes by reviewing `git diff` and selectively reverting the new files; do not remove or reset unrelated work. Removing `/tmp/bme-synthetic-work` deletes the synthetic database and original fixtures, so inspect its contents and keep a copy if needed before any deletion. No migration downgrade exists. Never point this development build at real research.
 
 Licensing: the Python runtime is PSF-licensed, SQLite is public domain, and TypeScript tooling is Apache-2.0. No third-party runtime packages or data sets were added. Recheck licenses when adding optional processing libraries.

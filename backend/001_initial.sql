@@ -43,4 +43,5 @@ CREATE INDEX idx_sources_inv ON sources(investigation_id);
 CREATE INDEX idx_assets_inv ON assets(investigation_id);
 CREATE INDEX idx_evidence_inv ON evidence(investigation_id);
 CREATE INDEX idx_hypotheses_inv ON hypotheses(investigation_id);
+PRAGMA user_version=1;
 COMMIT;
