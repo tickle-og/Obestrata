@@ -17,7 +17,11 @@ The first geographic step extends the same investigation ID and audit system. It
 | G4: GIS and imagery | Local dataset registry, reproducible spatial query jobs, georeferencing and windowed imagery processing | Source/version/provenance checks, bounded resource tests, offline operation |
 | G5: orchestration | Persistent bounded job queue, permissions and zero-default external budget, proposals requiring review | Restart recovery, pause/resume, no unauthorized network or cost |
 
-G1a, G1b, and G2 are implemented with synthetic fixtures; see [project status](PROJECT_STATUS.md) and [performance](PERFORMANCE.md). G3, statistical modeling, is next. The real-data gate remains a separate prerequisite for any confidential research.
+G1a, G1b, G2, and G3 are implemented with synthetic fixtures; see [project status](PROJECT_STATUS.md), [probability comparisons](PROBABILITY_ENGINE.md), and [performance](PERFORMANCE.md). G4, local GIS and imagery, is next. The real-data gate remains a separate prerequisite for any confidential research.
+
+## G3 implementation
+
+The local probability engine stores immutable comparison snapshots over a saved geographic model. Up to four ideas have explicit starting shares and distinct distributions across modeled parts and outside. Up to six evidence updates multiply bounded likelihood factors inside a current accepted, evidence-linked polygon or in the outside bucket. The geometry is partitioned to integrate overlapping factors without materializing all map cells. Each result is normalized over ideas and locations. New versions can add or remove updates or revise starting shares; leave-one-out sensitivity recalculates alternatives. Duplicate evidence, sources, and dependency groups are rejected within a snapshot. See [probability comparisons](PROBABILITY_ENGINE.md) for the math, workflow, benchmark, and limits.
 
 ## G2 implementation
 

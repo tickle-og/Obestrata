@@ -260,3 +260,77 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await expect(page.locator('#geo-map .geo-annotation')).toBeVisible();
   expect(remoteRequests).toEqual([]);
 });
+
+test('probability comparison creates a reversible version and shows conditional map shares', async ({ page }) => {
+  const remoteRequests: string[] = [];
+  page.on('request', item => { if (!item.url().startsWith(base)) remoteRequests.push(item.url()); });
+  await page.goto(base);
+  await page.locator('#access-code').fill(accessCode);
+  await page.getByRole('button', { name: 'Open workspace' }).click();
+  await page.locator('#investigation-form input[name="title"]').fill('Invented probability browser case');
+  await page.locator('#investigation-form button').click();
+  await page.locator('#investigation-select').selectOption({ label: 'Invented probability browser case' });
+  await page.getByRole('button', { name: 'Sources & files' }).click();
+  await page.locator('#source-form input[name="title"]').fill('Invented probability source');
+  await page.locator('#source-form input[name="acquisition_method"]').fill('Created for browser test');
+  await page.locator('#source-form button').click();
+  await page.locator('#asset-source').selectOption({ label: 'Invented probability source' });
+  await page.locator('#asset-form input[type="file"]').setInputFiles({ name: 'probability.txt', mimeType: 'text/plain', buffer: Buffer.from('Invented observation') });
+  await page.locator('#asset-form button').click();
+  await page.getByRole('button', { name: 'Evidence & ideas' }).click();
+  await page.locator('#evidence-form input[name="title"]').fill('Invented probability evidence');
+  await page.locator('#evidence-source').selectOption({ label: 'Invented probability source' });
+  await page.locator('#evidence-asset').selectOption({ label: 'probability.txt' });
+  await page.locator('#evidence-form select[name="kind"]').selectOption('observation');
+  await page.locator('#evidence-form textarea[name="provenance_note"]').fill('Invented file for calculation test');
+  await page.locator('#evidence-form button').click();
+  for (const idea of ['Invented idea A', 'Invented idea B']) {
+    await page.locator('#hypothesis-form textarea[name="statement"]').fill(idea);
+    await page.locator('#hypothesis-form textarea[name="test_criteria"]').fill('Compare invented outcomes');
+    await page.locator('#hypothesis-form button').click();
+  }
+  await page.getByRole('button', { name: 'Map & areas' }).click();
+  await page.locator('#boundary-form input[name="source_label"]').fill('Invented probability area');
+  await page.locator('#boundary-form textarea[name="justification"]').fill('Synthetic browser calculation');
+  await page.locator('#boundary-form textarea[name="geojson"]').fill(JSON.stringify({ type: 'Polygon', coordinates: [[
+    [-105.05, 39.70], [-105.01, 39.70], [-105.01, 39.74], [-105.05, 39.74], [-105.05, 39.70],
+  ]] }));
+  await page.locator('#boundary-form button').click();
+  await page.getByText('Combine areas into a new map model', { exact: true }).click();
+  await page.locator('#model-form input[name="source_label"]').fill('Invented probability base map');
+  await page.locator('#model-form textarea[name="justification"]').fill('Starting map for browser test');
+  await page.locator('#model-conus-boundary').selectOption({ label: 'Version 1 · Invented probability area' });
+  await page.locator('#model-form button').click();
+  await page.locator('#probability-base-map').selectOption({ label: 'Version 1 · Invented probability base map' });
+  await expect(page.locator('#probability-scenarios .probability-scenario')).toHaveCount(2);
+  await page.locator('#probability-scenarios input[type="checkbox"]').first().check();
+  await page.locator('#probability-scenarios input[type="checkbox"]').last().check();
+  await page.locator('#probability-base-form input[name="title"]').fill('Invented comparison');
+  await page.locator('#probability-base-form textarea[name="reason"]').fill('Equal starting shares for synthetic ideas');
+  await page.locator('#probability-base-form button').click();
+  await expect(page.locator('#message')).toContainText('Comparison version saved');
+  await expect(page.locator('#probability-select')).toContainText('Invented comparison');
+  await expect(page.locator('#probability-summary')).toContainText('Start 50.00% → Result 50.00%');
+  await page.locator('#probability-evidence').selectOption({ label: 'Invented probability evidence' });
+  await page.locator('#probability-update-form select[name="target"]').selectOption('outside');
+  await page.locator('#probability-update-form input[name="dependency_group"]').fill('Invented report A');
+  await page.locator('#probability-update-form textarea[name="independence_note"]').fill('One invented report with explicit synthetic likelihoods');
+  const likelihoods = page.locator('#probability-likelihoods input');
+  await likelihoods.first().fill('2');
+  await likelihoods.last().fill('1');
+  await page.locator('#probability-update-form input[name="title"]').fill('After invented observation');
+  await page.locator('#probability-update-form textarea[name="reason"]').fill('Exercise one reversible update');
+  await page.locator('#probability-update-form button').click();
+  await expect(page.locator('#probability-updates')).toContainText('Evidence updates in this version: 1');
+  await expect(page.locator('#probability-summary')).toContainText('52.38%');
+  await page.getByRole('button', { name: 'Show result on map' }).click();
+  await expect(page.locator('#map-result-legend')).toBeVisible();
+  await expect(page.locator('#geo-map .geo-cell').first()).toBeVisible();
+  await page.locator('#geo-map .geo-cell').first().click();
+  await expect(page.locator('#geo-cell-info')).toContainText('Result share under entered assumptions');
+  page.once('dialog', dialog => dialog.accept('Compare without the invented observation'));
+  await page.getByRole('button', { name: 'Leave out in a new version' }).click();
+  await expect(page.locator('#probability-updates')).toContainText('Evidence updates in this version: 0');
+  await expect(page.locator('#probability-summary')).toContainText('Result 50.00%');
+  expect(remoteRequests).toEqual([]);
+});

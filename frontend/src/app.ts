@@ -1,4 +1,5 @@
 import { GeoWorkspace } from './geo.js';
+import { ProbabilityWorkspace } from './probability.js';
 
 type RecordRow = { id: string; [key: string]: unknown };
 type Investigation = RecordRow & { title: string; objective: string; archived_at: number | null };
@@ -251,7 +252,7 @@ async function refreshWorkspace() {
   el<HTMLElement>('investigation-info').textContent = investigations.find(row => row.id === inv)?.objective || '';
   el<HTMLButtonElement>('edit-investigation').hidden = !inv;
   el<HTMLButtonElement>('archive-investigation').hidden = !inv;
-  if (!inv) { await geography.refresh(''); return; }
+  if (!inv) { await geography.refresh(''); await probability.refresh(''); return; }
   const base = `/api/investigations/${inv}`;
   sources = await request<Source[]>(`${base}/sources`);
   assets = await request<Asset[]>(`${base}/assets`);
@@ -313,6 +314,7 @@ async function refreshWorkspace() {
   renderAudit();
   renderHistory();
   await geography.refresh(inv);
+  await probability.refresh(inv);
   } finally { setBusy(false); }
 }
 function renderAudit() {
@@ -348,6 +350,9 @@ function bindJson(formId: string, path: () => string, pick: (data: FormData) => 
 const field = (data: FormData, name: string) => String(data.get(name) || '');
 const base = () => `/api/investigations/${selected.value}`;
 const geography = new GeoWorkspace(request, () => selected.value, setMessage, setBusy);
+const probability = new ProbabilityWorkspace(request, () => selected.value, setMessage, setBusy,
+  (modelId, geographicId) => geography.showProbabilityModel(modelId, geographicId));
+window.addEventListener('bme:map-models-changed', () => { void probability.refresh(selected.value).catch(showError); });
 el<HTMLSelectElement>('annotation-source').addEventListener('change', updateAnnotationEvidence);
 el<HTMLSelectElement>('annotation-form').querySelector<HTMLSelectElement>('[name="kind"]')!.addEventListener('change', updateAnnotationEffect);
 el<HTMLButtonElement>('cancel-annotation').addEventListener('click', () => {

@@ -20,7 +20,7 @@ from contextlib import contextmanager
 ROOT = Path(__file__).resolve().parent.parent
 MAX_JSON = 64 * 1024
 MAX_ASSET = 20 * 1024 * 1024
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 CLASSES = {"public", "internal", "confidential", "restricted", "synthetic"}
 KINDS = {"fact", "observation", "inference", "speculation", "contradiction", "unknown", "disproven"}
 
@@ -138,6 +138,9 @@ def migrate(root: Path):
             version = 6
         if version == 6:
             db.executescript((ROOT / "backend" / "007_geographic_annotations.sql").read_text())
+            version = 7
+        if version == 7:
+            db.executescript((ROOT / "backend" / "008_probability_engine.sql").read_text())
     finally:
         db.close()
     os.chmod(root / "bme.sqlite3", 0o600)
@@ -297,6 +300,17 @@ def _geo_result(operation):
         raise ApiError(exc.status, str(exc)) from exc
 
 
+def _probability_result(operation):
+    from backend import probability
+    geography = _geo()
+    try:
+        return operation(probability, geography)
+    except probability.ProbabilityError as exc:
+        raise ApiError(exc.status, str(exc)) from exc
+    except geography.GeoError as exc:
+        raise ApiError(exc.status, str(exc)) from exc
+
+
 def _save_boundary(db, inv, geo, data, geometry_json, crs, area, source_format="geojson", source_sha256=None, source_table=None):
     version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM investigation_boundaries WHERE investigation_id=?", (inv,)).fetchone()[0]
     boundary_id = _id()
@@ -379,6 +393,37 @@ def _annotation_fields(db, inv, data):
     geometry = _geo_result(lambda local: local.validate_annotation(data.get("geojson"), region, effect))
     return (region, _text(data, "title"), _text(data, "note", 2000), kind, effect,
             geometry, _text(data, "correlation_note", 2000, False), source_id, evidence_id, hypothesis_id, geo.ENGINE_VERSION)
+
+
+def _probability_snapshot(db, inv, model_id):
+    model = db.execute("SELECT * FROM probability_models WHERE investigation_id=? AND id=?", (inv, model_id)).fetchone()
+    if model is None:
+        raise ApiError(404, "Probability model not found in this investigation")
+    scenarios = _rows(db, "SELECT hypothesis_id,prior_weight,location_priors_json FROM probability_scenarios WHERE investigation_id=? AND model_id=? ORDER BY rowid", (inv, model_id))
+    for item in scenarios:
+        item["location_priors"] = json.loads(item.pop("location_priors_json"))
+    updates = _rows(db, "SELECT * FROM probability_updates WHERE investigation_id=? AND model_id=? ORDER BY created_at,rowid", (inv, model_id))
+    for item in updates:
+        item["likelihoods"] = json.loads(item.pop("likelihoods_json"))
+    return dict(model), scenarios, updates
+
+
+def _save_probability_snapshot(db, inv, geographic_model_id, title, reason, scenarios, updates, geo, probability, parent_id=None):
+    probability.evaluate(db, inv, geographic_model_id, scenarios, updates, geo)
+    version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM probability_models WHERE investigation_id=?", (inv,)).fetchone()[0]
+    model_id = _id()
+    db.execute("INSERT INTO probability_models VALUES (?,?,?,?,?,?,?,?,?)",
+               (model_id, inv, version, parent_id, geographic_model_id, title, reason, geo.ENGINE_VERSION, _now()))
+    for item in scenarios:
+        db.execute("INSERT INTO probability_scenarios VALUES (?,?,?,?,?)",
+                   (model_id, inv, item["hypothesis_id"], item["prior_weight"], json.dumps(item["location_priors"], sort_keys=True)))
+    for item in updates:
+        db.execute("INSERT INTO probability_updates VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                   (_id(), model_id, inv, item["evidence_id"], item["source_id"], item["target"],
+                    item["annotation_revision_id"], item["dependency_group"], item["independence_note"],
+                    json.dumps(item["likelihoods"], sort_keys=True), _now()))
+    _audit(db, inv, "probability_model_version_created", "probability_model", model_id)
+    return {"id": model_id, "version": version, "parent_id": parent_id}
 
 
 def _viewport_bounds(query_string):
@@ -470,12 +515,31 @@ class Service:
                     return _rows(db, "SELECT * FROM geographic_grids WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC", (inv,))
                 if len(parts) == 4 and parts[3] == "models":
                     return _rows(db, "SELECT id,investigation_id,version,resolution_m,outside_reserve,source_label,justification,created_at FROM geographic_models WHERE investigation_id=? ORDER BY version DESC", (inv,))
+                if len(parts) == 4 and parts[3] == "probability-models":
+                    return _rows(db, "SELECT id,investigation_id,version,parent_id,geographic_model_id,title,reason,created_at FROM probability_models WHERE investigation_id=? ORDER BY version DESC", (inv,))
+                if len(parts) >= 5 and parts[3] == "probability-models":
+                    model, scenarios, updates = _probability_snapshot(db, inv, parts[4])
+                    if model["engine_version"] != _geo().ENGINE_VERSION:
+                        raise ApiError(409, "Geographic engine changed; review this probability model")
+                    if len(parts) == 5:
+                        return _probability_result(lambda probability, geo: {
+                            "model": model, "scenarios": scenarios, "updates": updates,
+                            "summary": probability.evaluate(db, inv, model["geographic_model_id"], scenarios, updates, geo)
+                        })
+                    if len(parts) == 6 and parts[5] == "sensitivity":
+                        return _probability_result(lambda probability, geo: probability.sensitivity(
+                            db, inv, model["geographic_model_id"], scenarios, updates, geo))
+                    if len(parts) == 8 and parts[5] == "regions" and parts[7] == "cells":
+                        bounds = _viewport_bounds(parsed.query)
+                        return _probability_result(lambda probability, geo: probability.cells(
+                            db, inv, model["geographic_model_id"], scenarios, updates, geo, parts[6], bounds))
                 if len(parts) == 4 and parts[3] == "reference-layers":
                     return _rows(db, "SELECT id,investigation_id,region,source_label,source_format,source_sha256,source_table,created_at FROM geographic_reference_layers WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC", (inv,))
                 if len(parts) == 4 and parts[3] == "annotations":
                     rows = _rows(db, "SELECT r.* FROM geographic_annotation_revisions r WHERE r.investigation_id=? AND r.version=(SELECT MAX(version) FROM geographic_annotation_revisions WHERE investigation_id=r.investigation_id AND annotation_id=r.annotation_id) ORDER BY r.created_at DESC,r.rowid DESC", (inv,))
                     for row in rows:
                         row["review_state"] = _annotation_state(db, row["id"])
+                        row["geometry_type"] = json.loads(row["geometry_json"])["type"]
                         row.pop("geometry_json")
                     return rows
                 if len(parts) == 5 and parts[3] == "annotations":
@@ -617,10 +681,38 @@ class Service:
                         return result
                     return _geo_result(promote)
                 raise ApiError(404, "Route not found")
+            if len(parts) == 6 and parts[:2] == ["api", "investigations"] and parts[3] == "probability-models" and parts[5] == "versions":
+                inv, parent_id = parts[2], parts[4]
+                _investigation(db, inv, active=True)
+                parent, parent_scenarios, parent_updates = _probability_snapshot(db, inv, parent_id)
+                removed = data.get("remove_update_ids", [])
+                added = data.get("add_updates", [])
+                if (not isinstance(removed, list) or len(removed) > 6 or
+                        any(not isinstance(item, str) for item in removed) or len(set(removed)) != len(removed) or
+                        set(removed) - {item["id"] for item in parent_updates}):
+                    raise ApiError(400, "Choose updates from this model version to remove")
+                if not isinstance(added, list):
+                    raise ApiError(400, "Invalid added updates")
+                def revise_probability(probability, geo):
+                    scenarios = probability.prepare_scenarios(db, inv, parent["geographic_model_id"],
+                        data.get("scenarios", parent_scenarios), geo)
+                    carried = [item for item in parent_updates if item["id"] not in removed]
+                    updates = probability.prepare_updates(db, inv, scenarios, carried + added, geo)
+                    return _save_probability_snapshot(db, inv, parent["geographic_model_id"],
+                        _text(data, "title"), _text(data, "reason", 2000), scenarios, updates, geo, probability, parent_id)
+                return _probability_result(revise_probability)
             if len(parts) != 4 or parts[:2] != ["api", "investigations"]:
                 raise ApiError(404, "Route not found")
             inv, kind = parts[2:]
             _investigation(db, inv, active=True)
+            if kind == "probability-models":
+                def create_probability(probability, geo):
+                    geographic_model_id = data.get("geographic_model_id")
+                    scenarios = probability.prepare_scenarios(db, inv, geographic_model_id, data.get("scenarios"), geo)
+                    updates = probability.prepare_updates(db, inv, scenarios, data.get("updates", []), geo)
+                    return _save_probability_snapshot(db, inv, geographic_model_id,
+                        _text(data, "title"), _text(data, "reason", 2000), scenarios, updates, geo, probability)
+                return _probability_result(create_probability)
             if kind == "boundaries":
                 def create_boundary(geo):
                     region = _enum(data, "region", set(geo.REGIONS))
@@ -852,9 +944,9 @@ class Service:
             if row is None:
                 raise ApiError(404, "Record not found in this investigation")
             dependencies = {
-                "sources": (("assets", "source_id"), ("asset_imports", "source_id"), ("evidence", "source_id"), ("geographic_annotation_revisions", "source_id")),
-                "evidence": (("evidence_hypotheses", "evidence_id"), ("geographic_annotation_revisions", "evidence_id")),
-                "hypotheses": (("evidence_hypotheses", "hypothesis_id"), ("geographic_annotation_revisions", "hypothesis_id")),
+                "sources": (("assets", "source_id"), ("asset_imports", "source_id"), ("evidence", "source_id"), ("geographic_annotation_revisions", "source_id"), ("probability_updates", "source_id")),
+                "evidence": (("evidence_hypotheses", "evidence_id"), ("geographic_annotation_revisions", "evidence_id"), ("probability_updates", "evidence_id")),
+                "hypotheses": (("evidence_hypotheses", "hypothesis_id"), ("geographic_annotation_revisions", "hypothesis_id"), ("probability_scenarios", "hypothesis_id")),
                 "links": (),
             }
             for related, column in dependencies[kind]:
@@ -1038,6 +1130,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, (ROOT / "frontend" / "generated" / "app.js").read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/geo.js":
                 self._send(200, (ROOT / "frontend" / "generated" / "geo.js").read_bytes(), "text/javascript; charset=utf-8")
+            elif path == "/probability.js":
+                self._send(200, (ROOT / "frontend" / "generated" / "probability.js").read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/style.css":
                 self._send(200, (ROOT / "frontend" / "style.css").read_bytes(), "text/css; charset=utf-8")
             else:

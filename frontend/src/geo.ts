@@ -3,7 +3,7 @@ type GeoShape = { type: string; coordinates?: unknown; geometries?: GeoShape[] }
 type Boundary = { id: string; version: number; region: string; crs: string; source_label: string; projected_area_m2: number; source_format?: string; available_for_model: boolean };
 type Grid = { id: string; boundary_id: string; resolution_m: number; outside_reserve: number };
 type GridDetail = Grid & { crs: string; region: string; boundary_version: number; projected_bounds: number[]; projected_boundary: GeoShape; boundary_area_m2?: number; eligible_area_m2?: number; region_probability?: number; candidate_cell_upper_bound?: number; model_label: string };
-type Cell = { id: string; projected_geometry: GeoShape; projected_bounds: number[]; centroid_projected: number[]; centroid_lonlat: number[]; nominal_area_m2: number; effective_area_m2: number; prior_probability: number; outside_reserve: number; status: string };
+type Cell = { id: string; projected_geometry: GeoShape; projected_bounds: number[]; centroid_projected: number[]; centroid_lonlat: number[]; nominal_area_m2: number; effective_area_m2: number; prior_probability: number; result_share?: number; outside_reserve: number; status: string };
 type Model = { id: string; version: number; resolution_m: number; outside_reserve: number; source_label: string };
 type ModelSummary = Model & { regions: { region: string; weight: number; eligible_area_m2: number; probability: number }[] };
 type ReferenceLayer = { id: string; region: string; source_label: string; source_format: string };
@@ -41,6 +41,8 @@ export class GeoWorkspace {
   private detail: GridDetail | null = null;
   private reference: ReferenceDetail | null = null;
   private annotation: { region: string; title: string; geometry: GeoShape; review: string } | null = null;
+  private probabilityModelId = '';
+  private probabilityBaseModelId = '';
   private cells: Cell[] = [];
   private view: View | null = null;
   private generation = 0;
@@ -61,10 +63,12 @@ export class GeoWorkspace {
       this.fillGrids(''); void this.loadGrid().catch(error => this.message(error instanceof Error ? error.message : 'Grid failed'));
     });
     get<HTMLSelectElement>('grid-select').addEventListener('change', () => {
+      this.clearProbability();
       if (get<HTMLSelectElement>('grid-select').value) get<HTMLSelectElement>('model-select').value = '';
       void this.loadGrid().catch(error => this.message(error instanceof Error ? error.message : 'Grid failed'));
     });
     get<HTMLSelectElement>('model-select').addEventListener('change', () => {
+      this.clearProbability();
       if (get<HTMLSelectElement>('model-select').value) get<HTMLSelectElement>('grid-select').value = '';
       void this.loadGrid().catch(error => this.message(error instanceof Error ? error.message : 'Model failed'));
     });
@@ -117,6 +121,7 @@ export class GeoWorkspace {
   async refresh(inv: string, chooseBoundary = '', chooseGrid = '', chooseModel = '', chooseLayer = '') {
     if (inv !== this.currentInvestigation) {
       this.currentInvestigation = inv;
+      this.clearProbability();
       this.detail = null; this.reference = null; this.annotation = null; this.cells = []; this.view = null; this.drawing = null;
       get<SVGSVGElement>('geo-map').classList.remove('drawing'); this.draw();
     }
@@ -153,6 +158,23 @@ export class GeoWorkspace {
     }
     this.draw();
     this.message(this.detail?.region === note.region ? `Showing map note: ${note.title}` : `Opening the ${note.region === 'conus' ? 'lower 48 states' : 'Alaska'} map. If there is no map for that part, choose one first.`);
+  }
+
+  private clearProbability() {
+    this.probabilityModelId = ''; this.probabilityBaseModelId = '';
+    get<HTMLElement>('map-result-legend').hidden = true;
+  }
+
+  async showProbabilityModel(modelId: string, geographicModelId: string) {
+    const select = get<HTMLSelectElement>('model-select');
+    if (!this.models.some(row => row.id === geographicModelId)) throw new Error('The starting map model is unavailable');
+    this.probabilityModelId = modelId; this.probabilityBaseModelId = geographicModelId;
+    get<HTMLElement>('map-result-legend').hidden = false;
+    select.value = geographicModelId;
+    get<HTMLSelectElement>('grid-select').value = '';
+    await this.loadGrid();
+    this.scheduleCells();
+    this.message('Showing conditional result on the map. Select a square to compare starting and result shares.');
   }
 
   private fillBoundaries(preferred: string) {
@@ -279,6 +301,7 @@ export class GeoWorkspace {
           resolution_m: Number(data.get('resolution_m')), outside_reserve: Number(data.get('outside_reserve')), regions }),
       });
       await this.refresh(inv, '', '', result.id);
+      window.dispatchEvent(new Event('bme:map-models-changed'));
       this.message('New map model saved. Choose a part of the country to inspect it.');
     } catch (error) { this.message(error instanceof Error ? error.message : 'Model failed'); }
     finally { this.busy(false); }
@@ -453,6 +476,7 @@ export class GeoWorkspace {
 
   private scheduleCells() {
     window.clearTimeout(this.timer);
+    this.generation++;
     this.cells = []; this.draw();
     this.timer = window.setTimeout(() => { void this.fetchCells(); }, 150);
   }
@@ -471,12 +495,14 @@ export class GeoWorkspace {
     const params = new URLSearchParams({ xmin: String(view[0]), ymin: String(view[1]), xmax: String(view[2]), ymax: String(view[3]) });
     try {
       const base = get<HTMLSelectElement>('model-select').value
-        ? `/api/investigations/${this.activeInvestigation()}/models/${detail.id}/regions/${detail.region}`
+        ? this.probabilityModelId && this.probabilityBaseModelId === detail.id
+          ? `/api/investigations/${this.activeInvestigation()}/probability-models/${this.probabilityModelId}/regions/${detail.region}`
+          : `/api/investigations/${this.activeInvestigation()}/models/${detail.id}/regions/${detail.region}`
         : `/api/investigations/${this.activeInvestigation()}/grids/${detail.id}`;
       const cells = await this.request<Cell[]>(`${base}/cells?${params}`);
       if (generation !== this.generation || this.detail?.id !== detail.id) return;
       this.cells = cells; this.draw();
-      get<HTMLElement>('geo-map-note').textContent = `${cells.length} visible squares · ${detail.region === 'conus' ? 'Lower 48 states' : 'Alaska'} · ${detail.region_probability === undefined ? '' : `${percent(detail.region_probability)} initial share here · `}${percent(detail.outside_reserve)} left for places outside · initial estimate only`;
+      get<HTMLElement>('geo-map-note').textContent = `${cells.length} visible squares · ${detail.region === 'conus' ? 'Lower 48 states' : 'Alaska'} · ${this.probabilityModelId ? 'Conditional result under entered assumptions; not a calibrated finding' : `${detail.region_probability === undefined ? '' : `${percent(detail.region_probability)} initial share here · `}${percent(detail.outside_reserve)} left for places outside · initial estimate only`}`;
     } catch (error) {
       if (generation === this.generation) get<HTMLElement>('geo-map-note').textContent = error instanceof Error ? error.message : 'Map request failed';
     }
@@ -500,7 +526,7 @@ export class GeoWorkspace {
     for (const cell of this.cells) {
       const path = document.createElementNS(svgNS, 'path'); path.classList.add('geo-cell');
       path.setAttribute('d', pathFor(cell.projected_geometry)); path.setAttribute('fill-rule', 'evenodd');
-      path.setAttribute('fill', '#277ab1'); path.setAttribute('fill-opacity', '0.38');
+      path.setAttribute('fill', cell.result_share === undefined ? '#277ab1' : '#7042a4'); path.setAttribute('fill-opacity', '0.46');
       path.setAttribute('stroke', '#245a74'); path.setAttribute('stroke-width', String((xmax - xmin) / 1200));
       path.addEventListener('click', () => { if (!this.dragMoved && !this.drawing) this.inspect(cell); });
       svg.append(path);
@@ -510,7 +536,7 @@ export class GeoWorkspace {
         label.setAttribute('y', String(-cell.centroid_projected[1]));
         label.setAttribute('font-size', String(this.detail.resolution_m * 0.15));
         label.setAttribute('text-anchor', 'middle'); label.setAttribute('fill', '#173b4c');
-        label.setAttribute('pointer-events', 'none'); label.textContent = percent(cell.prior_probability);
+        label.setAttribute('pointer-events', 'none'); label.textContent = percent(cell.result_share ?? cell.prior_probability);
         svg.append(label);
       }
     }
@@ -539,6 +565,7 @@ export class GeoWorkspace {
     text(target, `Whole square: ${(cell.nominal_area_m2 / 1_000_000).toPrecision(4)} km²`);
     text(target, `Part inside the area: ${(cell.effective_area_m2 / 1_000_000).toPrecision(4)} km²`);
     text(target, `Initial area share: ${percent(cell.prior_probability)}`);
+    if (cell.result_share !== undefined) text(target, `Result share under entered assumptions: ${percent(cell.result_share)}`);
     text(target, `Share left for places outside: ${(cell.outside_reserve * 100).toPrecision(3)}%`);
     text(target, `Status: not yet investigated. Map notes have not changed this initial estimate.`);
   }

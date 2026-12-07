@@ -51,3 +51,16 @@ The current machine exposed two CPUs for this run. Repeat with `.venv/bin/python
 | 400-cell window maximum of five | 128.29 ms | 205.32 ms |
 
 Combined-model creation took 739.07 ms and summary read 0.87 ms. Process RSS after both workloads was 67,808 KiB; the SQLite file was 241,664 bytes. The machine exposed two CPUs. Repeat with `.venv/bin/python scripts/measure_broad_geography.py`. These are a single synthetic local baseline, not latency or memory guarantees. The candidate counts are bounding-box upper estimates, not materialized or exact polygon-cell counts. Browser memory, large GeoPackage import throughput, and concurrent map traffic remain unmeasured.
+
+## Synthetic probability comparison — 2026-12-07
+
+`scripts/measure_probability.py` created a temporary invented investigation, one CONUS map model, two ideas, two independent evidence sources, one accepted area note, and one outside-area update. It used direct local `Service` calls, with no HTTP or browser rendering. Results were normalized to 1; the map window returned 139 virtual squares. The benchmark process loaded the local geographic libraries.
+
+| Measurement | Observed |
+|---|---:|
+| Comparison detail, median of 10 | 72.54 ms |
+| 139-square result window, median of 10 | 235.25 ms |
+| Leave-one-out sensitivity, median of 5 | 196.98 ms |
+| Process peak RSS | 59,820 KiB |
+
+Repeat with `.venv/bin/python scripts/measure_probability.py`. This is one synthetic workload on the target WSL machine. It does not measure worst-case six-update geometry overlap, browser rendering, concurrent users, or empirical likelihood calibration.

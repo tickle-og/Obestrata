@@ -1,6 +1,6 @@
 # BME Investigation Lab
 
-A local, synthetic-data development foundation for evidence-led investigations. The UI supports investigation, source, original asset, evidence, hypothesis, and evidence relationship records, with metadata edits, guarded removal, and investigation archive/restore. The geographic workspace adds versioned synthetic boundaries, combined CONUS/Alaska prior models, exclusions, offline reference layers, GeoPackage extraction, map drawing, and cell inspection. It does **not** have the live-data encryption, operational backup validation, or network isolation needed for real confidential research.
+A local, synthetic-data development foundation for evidence-led investigations. The UI supports investigation, source, original asset, evidence, hypothesis, and evidence relationship records, with metadata edits, guarded removal, and investigation archive/restore. The geographic workspace adds versioned synthetic boundaries, combined CONUS/Alaska map models, reviewed map notes, and versioned probability comparisons with explicit assumptions, sensitivity checks, and conditional map squares. It does **not** have the live-data encryption, operational backup validation, or network isolation needed for real confidential research.
 
 ## Run in WSL Bash
 
@@ -17,13 +17,13 @@ Open `http://127.0.0.1:8765/` in a browser on the same machine. Enter the **loca
 
 The service permits four simultaneous requests by default and closes idle socket reads after 15 seconds. If all slots are busy, a new request receives HTTP 503 and can be retried. `BME_MAX_CONNECTIONS` accepts 1–16; `BME_READ_TIMEOUT_SECONDS` accepts 1–120. These limits are intended for the current resource-constrained WSL machine.
 
-The sample workflow is: create an investigation; select it; create a source; import `/tmp/bme-synthetic-fixture.txt`; create evidence linked to its source and asset; choose `Synthetic` classification and record a provenance note; create a hypothesis; link evidence as supporting or contradictory; press **Verify original** to recalculate SHA-256. Reload or restart to check persistence. The original bytes live below `/tmp/bme-synthetic-work/workspaces/`, and SQLite metadata lives in the same external directory. The [investigation workflow](docs/INVESTIGATION_WORKFLOW.md) explains the relationships, accepted formats, evidence kinds, and physical-material limits.
+The sample workflow is: create an investigation; select it; add a source; save `/tmp/bme-synthetic-fixture.txt` as its original file; create evidence linked to that source and file; choose **Invented example** as its handling level and describe the connection to the original; create an idea to test; connect evidence as supporting or challenging it; select **Check saved file** to verify its hash. Reload or restart to check persistence. The original bytes live below `/tmp/bme-synthetic-work/workspaces/`, and SQLite metadata lives in the same external directory. The [investigation workflow](docs/INVESTIGATION_WORKFLOW.md) explains the relationships, accepted formats, evidence kinds, and physical-material limits.
 
 On restart, the service finishes fully written imports whose size and checksum match the journal. The browser reports incomplete imports or untracked files without deleting their bytes. See [storage recovery](docs/STORAGE_RECOVERY.md) before changing any reported file.
 
-The **Interrupted imports** panel records append-only review decisions and notes without deleting or moving bytes. The **Audit history** panel lists recent actions; **Record change history** retains prior and new metadata values. **Remove from active list** archives an investigation and keeps its data on disk; restore it from the same panel. Original files cannot be edited or deleted in the UI. An offline encrypted backup and verified restore are available for synthetic data only; see [backup and restore](docs/BACKUP_AND_RESTORE.md).
+The **Review & history** section records decisions about interrupted imports without deleting or moving bytes. Its activity log and previous record versions retain the history of edits and removals. **Remove from active list** archives an investigation and keeps its data on disk; restore it from the same panel. Original files cannot be edited or deleted in the UI. An offline encrypted backup and verified restore are available for synthetic data only; see [backup and restore](docs/BACKUP_AND_RESTORE.md).
 
-The [synthetic geographic workspace](docs/GEO_WORKSPACE.md) explains boundary entry, supported GeoJSON/GeoPackage subsets, combined regional models, exclusions, offline reference layers, drawing, virtual grid cells, and outside-region probability reserve. Geographic probabilities are an uncalibrated initial model; geographic evidence assessment, search ranking, and autonomous agents remain future milestones in the [roadmap](docs/ROADMAP.md).
+The [synthetic geographic workspace](docs/GEO_WORKSPACE.md) explains area entry, supported GeoJSON/GeoPackage subsets, combined regional models, reviewed map notes, drawing, virtual squares, and the outside bucket. [Probability comparisons](docs/PROBABILITY_ENGINE.md) explain explicit idea and location shares, reviewed area updates, evidence dependency controls, reversible versions, and sensitivity results. Those numbers are conditional on entered assumptions and are **not empirically calibrated containment probabilities**. GIS imagery, search ranking, and autonomous agents remain future milestones in the [roadmap](docs/ROADMAP.md).
 
 Run checks in WSL Bash:
 
@@ -34,6 +34,7 @@ npm run test:browser
 python3 scripts/measure_normal_operations.py
 .venv/bin/python scripts/measure_geographic_window.py
 .venv/bin/python scripts/measure_broad_geography.py
+.venv/bin/python scripts/measure_probability.py
 ```
 
 Browser tests require the optional project-local Playwright dependency and headless Chromium shell; setup is in [development instructions](docs/DEVELOPMENT.md). The HTTP and browser tests bind only to `127.0.0.1`; a restricted sandbox may require local permission. See [project status](docs/PROJECT_STATUS.md), [performance measurements](docs/PERFORMANCE.md), and the [master specification](docs/MASTER_SPEC.md).

@@ -38,7 +38,7 @@ Use **Add a background line or area** to paste or choose a synthetic WGS84 GeoJS
 
 Map notes can be points, lines, or areas linked to a source and optionally evidence and an idea. Paste invented GeoJSON coordinates into **Map notes and review**. Select the type of information: observed, claim to check, conflicting, or missing. Only a polygon claim or observation may propose leaving an area out. A review decision applies to the current version. After acceptance, choose **Offer as model exclusion**, then create a new model that selects the offered area. A later edit requires another review; withdrawing approval blocks the offered area in future models. Existing models remain historical versions. The map displays a selected note in amber. See [G2 details](GEO_PLAN.md).
 
-Cells are computed on demand from stable projected-meter lattices. A viewport request is limited to 400 candidate squares. Large boundaries do not produce millions of database rows; zoom in to inspect cells. The map has no bundled basemap, terrain, administrative boundary, land ownership, or imagery. Posterior updates remain in [the plan](GEO_PLAN.md).
+Cells are computed on demand from stable projected-meter lattices. A viewport request is limited to 400 candidate squares. Large boundaries do not produce millions of database rows; zoom in to inspect cells. The map has no bundled basemap, terrain, administrative boundary, land ownership, or imagery. The **Compare ideas and locations** panel creates versioned, assumption-based results from evidence updates and can show them on the map. See [probability comparisons](PROBABILITY_ENGINE.md) for the workflow and limits.
 
 ## Verification
 
