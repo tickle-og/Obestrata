@@ -21,3 +21,19 @@ Measured once after the schema-4 metadata editing changes on the current WSL Ubu
 | Evidence list after restart | 2.20 ms |
 
 Run again in WSL Bash with `python3 scripts/measure_normal_operations.py`. Values are one baseline under one synthetic workload, not latency or memory guarantees. The browser end-to-end test passed separately; browser memory and sustained or concurrent workloads have not been measured. The 2 GiB encrypted backup limit is a format guard, not a performance result.
+
+## Geographic-window baseline — 2026-12-06
+
+`scripts/measure_geographic_window.py` created one invented CONUS rectangle in a new temporary local directory, stored a 1 km grid with a 10% outside reserve, then requested a 19 km square window five times through direct `Service` calls. The window yielded the maximum permitted 400 intersecting candidate cells. This measures local projection, clipping, serialization preparation, and SQLite access; it excludes HTTP, browser rendering, cold Python startup, and sustained concurrent work. The reported RSS is for the benchmark process after loading the geographic libraries.
+
+| Measurement | Observed |
+|---|---:|
+| Boundary creation | 762.07 ms |
+| Grid creation | 359.96 ms |
+| Grid detail | 10.40 ms |
+| 400-cell window, median of five | 89.47 ms |
+| 400-cell window, maximum of five | 121.71 ms |
+| Process RSS after workload | 60,624 KiB |
+| SQLite file size | 188,416 bytes |
+
+The current machine exposed two CPUs for this run. Repeat with `.venv/bin/python scripts/measure_geographic_window.py`. These are one local baseline, not throughput or latency guarantees. No broad CONUS-scale grid materialization or interactive browser memory benchmark was performed.

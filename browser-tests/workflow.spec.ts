@@ -178,5 +178,21 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#archived-list').getByRole('button', { name: 'Restore' }).click();
   await expect(page.locator('#workspace')).toBeVisible();
   await expect(page.locator('#history-list')).toContainText('investigation_archived');
+
+  const syntheticBoundary = { type: 'Polygon', coordinates: [[
+    [-105.05, 39.70], [-105.00, 39.70], [-105.00, 39.74],
+    [-105.05, 39.74], [-105.05, 39.70],
+  ]] };
+  await page.locator('#boundary-form input[name="source_label"]').fill('Invented boundary fixture');
+  await page.locator('#boundary-form textarea[name="justification"]').fill('Synthetic map workflow test');
+  await page.locator('#boundary-form textarea[name="geojson"]').fill(JSON.stringify(syntheticBoundary));
+  await page.locator('#boundary-form button').click();
+  await expect(page.locator('#boundary-select')).toContainText('Invented boundary fixture');
+  await page.locator('#grid-form button').click();
+  await expect(page.locator('#geo-map-note')).toContainText('visible cells');
+  await expect(page.locator('#geo-map .geo-cell').first()).toBeVisible();
+  await page.locator('#geo-map .geo-cell').first().click();
+  await expect(page.locator('#geo-cell-info')).toContainText('Initial prior:');
+  await expect(page.locator('#geo-cell-info')).toContainText('Eligible area in boundary:');
   expect(remoteRequests).toEqual([]);
 });

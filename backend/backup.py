@@ -21,7 +21,7 @@ FORMAT = "bme-synthetic-backup-v1"
 MAX_FILES = 10_000
 MAX_TOTAL = 2 * 1024 * 1024 * 1024
 MAX_MANIFEST = 2 * 1024 * 1024
-RESTORE_SCHEMAS = {3, SCHEMA_VERSION}
+RESTORE_SCHEMAS = {3, 4, SCHEMA_VERSION}
 
 
 class BackupError(ValueError):

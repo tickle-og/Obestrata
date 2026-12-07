@@ -1,0 +1,5 @@
+# Optional local geographic workspace; install into .venv, never globally.
+certifi==2026.11.20
+numpy==2.5.5
+pyproj==3.8.0
+shapely==2.2.0

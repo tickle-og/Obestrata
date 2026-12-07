@@ -13,4 +13,7 @@ export RESEARCH_DATA_DIR="$BME_SYNTHETIC_DIR"
 export RESEARCH_PRIVACY_MODE=local ALLOW_EXTERNAL_AI_DATA=false ALLOW_EXTERNAL_GEOCODING=false ALLOW_EXTERNAL_TELEMETRY=false BME_SYNTHETIC_ONLY=true
 cd "$(dirname "$0")"
 /usr/bin/tsc -p frontend/tsconfig.json
+if [[ -x .venv/bin/python ]]; then
+  exec .venv/bin/python -m backend.app
+fi
 exec python3 -m backend.app

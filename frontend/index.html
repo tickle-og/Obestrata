@@ -38,6 +38,37 @@
       <small>Removing an investigation archives it. Its files and history remain on disk, and you can restore it here.</small>
     </aside>
     <section id="workspace" hidden>
+      <section id="geography-workspace" class="geography-workspace" hidden>
+        <div class="geo-heading"><h2>Geographic workspace</h2><p>Synthetic boundaries only · local geometry · no external map tiles. Initial colors show an uncalibrated area-weighted prior, not a search result.</p></div>
+        <div class="geo-layout">
+          <div class="geo-controls">
+            <h3>Boundary</h3>
+            <p>Use one WGS84 GeoJSON Polygon, MultiPolygon, or Feature. CONUS and Alaska need separate boundaries in this first slice.</p>
+            <form id="boundary-form">
+              <label>Source or title<input name="source_label" required maxlength="300" placeholder="Invented test boundary"></label>
+              <label>Justification<textarea name="justification" required maxlength="2000" placeholder="Why this synthetic area is modeled"></textarea></label>
+              <label>Region and equal-area CRS<select name="region"><option value="conus">CONUS · EPSG:5070</option><option value="alaska">Alaska · EPSG:3338</option></select></label>
+              <label>Positional uncertainty (m)<input name="uncertainty_m" type="number" min="0" max="1000000" step="any" value="100" required></label>
+              <label>Local synthetic GeoJSON file<input id="boundary-file" type="file" accept=".geojson,.json,application/geo+json"></label>
+              <label>Or paste synthetic GeoJSON<textarea name="geojson" rows="5" placeholder='{"type":"Polygon","coordinates":[...]}'></textarea></label>
+              <button>Add boundary version</button>
+            </form>
+            <label>Boundary version<select id="boundary-select"><option value="">Choose a boundary</option></select></label>
+            <form id="grid-form">
+              <label>Cell side length<select name="resolution_m"><option value="1000">1 km · 1 km²</option><option value="10000">10 km · 100 km²</option><option value="250">250 m</option><option value="100">100 m</option><option value="20">20 m</option></select></label>
+              <label>Outside-region reserve<input name="outside_reserve" type="number" min="0" max="0.99" step="0.01" value="0.10" required></label>
+              <button>Create initial-prior grid</button>
+            </form>
+            <label>Grid<select id="grid-select"><option value="">Choose a grid</option></select></label>
+          </div>
+          <div class="geo-map-panel">
+            <div class="geo-toolbar"><button id="geo-zoom-in" type="button">Zoom in</button><button id="geo-zoom-out" type="button">Zoom out</button><button id="geo-fit" type="button">Fit boundary</button></div>
+            <svg id="geo-map" role="img" aria-label="Offline projected boundary and cell map" viewBox="0 0 100 100"></svg>
+            <p id="geo-map-note" role="status">Add a synthetic boundary to begin.</p>
+          </div>
+          <div class="geo-inspector"><h3>Cell inspector</h3><div id="geo-cell-info">Select a visible cell.</div></div>
+        </div>
+      </section>
       <div class="grid">
         <article><h2>1. Sources</h2><p>Describe the origin of a digital file or synthetic physical-item stand-in.</p>
           <form id="source-form"><label>Title<input name="title" required maxlength="300"></label><label>Creator<input name="creator" maxlength="300"></label><label>Locator or public URL<input name="locator" maxlength="1000"></label><label>Acquisition method<input name="acquisition_method" required maxlength="500" placeholder="Created as synthetic fixture"></label><button>Add source</button></form><div id="sources-list"></div></article>

@@ -1,3 +1,5 @@
+import { GeoWorkspace } from './geo.js';
+
 type RecordRow = { id: string; [key: string]: unknown };
 type Investigation = RecordRow & { title: string; objective: string; archived_at: number | null };
 type Source = RecordRow & { title: string; creator: string; locator: string; acquisition_method: string };
@@ -161,7 +163,7 @@ async function refreshWorkspace() {
   el<HTMLElement>('investigation-info').textContent = investigations.find(row => row.id === inv)?.objective || '';
   el<HTMLButtonElement>('edit-investigation').hidden = !inv;
   el<HTMLButtonElement>('archive-investigation').hidden = !inv;
-  if (!inv) return;
+  if (!inv) { await geography.refresh(''); return; }
   const base = `/api/investigations/${inv}`;
   sources = await request<Source[]>(`${base}/sources`);
   assets = await request<Asset[]>(`${base}/assets`);
@@ -211,6 +213,7 @@ async function refreshWorkspace() {
   list('imports-list', imports.map(row => `${row.original_filename} · ${row.size} bytes · ${row.sha256 ? 'sealed' : 'incomplete'} · ${row.latest_review ? `${row.latest_review.decision}: ${row.latest_review.note}` : 'not yet reviewed'}`));
   renderAudit();
   renderHistory();
+  await geography.refresh(inv);
   } finally { setBusy(false); }
 }
 function renderAudit() {
@@ -245,6 +248,7 @@ function bindJson(formId: string, path: () => string, pick: (data: FormData) => 
 }
 const field = (data: FormData, name: string) => String(data.get(name) || '');
 const base = () => `/api/investigations/${selected.value}`;
+const geography = new GeoWorkspace(request, () => selected.value, setMessage, setBusy);
 bindJson('investigation-form', () => '/api/investigations', d => ({ title: field(d, 'title'), objective: field(d, 'objective') }));
 bindJson('source-form', () => `${base()}/sources`, d => ({ title: field(d, 'title'), creator: field(d, 'creator'), locator: field(d, 'locator'), acquisition_method: field(d, 'acquisition_method') }));
 bindJson('evidence-form', () => `${base()}/evidence`, d => ({ title: field(d, 'title'), source_id: field(d, 'source_id'), asset_id: field(d, 'asset_id'), classification: field(d, 'classification'), kind: field(d, 'kind'), provenance_note: field(d, 'provenance_note') }));

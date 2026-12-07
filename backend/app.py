@@ -20,7 +20,7 @@ from contextlib import contextmanager
 ROOT = Path(__file__).resolve().parent.parent
 MAX_JSON = 64 * 1024
 MAX_ASSET = 20 * 1024 * 1024
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 CLASSES = {"public", "internal", "confidential", "restricted", "synthetic"}
 KINDS = {"fact", "observation", "inference", "speculation", "contradiction", "unknown", "disproven"}
 
@@ -129,6 +129,9 @@ def migrate(root: Path):
             version = 3
         if version == 3:
             db.executescript((ROOT / "backend" / "004_record_changes.sql").read_text())
+            version = 4
+        if version == 4:
+            db.executescript((ROOT / "backend" / "005_geographic_foundation.sql").read_text())
     finally:
         db.close()
     os.chmod(root / "bme.sqlite3", 0o600)
@@ -272,6 +275,22 @@ def _page(query_string):
     return page
 
 
+def _geo():
+    try:
+        from backend import geography
+    except ImportError as exc:
+        raise ApiError(503, "Local geographic packages are not installed; see geographic setup") from exc
+    return geography
+
+
+def _geo_result(operation):
+    geography = _geo()
+    try:
+        return operation(geography)
+    except geography.GeoError as exc:
+        raise ApiError(exc.status, str(exc)) from exc
+
+
 class Service:
     def __init__(self, root: Path):
         self.root = root
@@ -342,6 +361,33 @@ class Service:
                     return _rows(db, f"SELECT * FROM {parts[3]} WHERE investigation_id=? ORDER BY created_at DESC", (inv,))
                 if len(parts) == 4 and parts[3] == "links":
                     return _rows(db, "SELECT * FROM evidence_hypotheses WHERE investigation_id=? ORDER BY created_at DESC", (inv,))
+                if len(parts) == 4 and parts[3] == "boundaries":
+                    return _rows(db, "SELECT id,investigation_id,version,region,crs,source_label,justification,uncertainty_m,projected_area_m2,created_at FROM investigation_boundaries WHERE investigation_id=? ORDER BY version DESC", (inv,))
+                if len(parts) == 4 and parts[3] == "grids":
+                    return _rows(db, "SELECT * FROM geographic_grids WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC", (inv,))
+                if len(parts) >= 5 and parts[3] == "grids":
+                    grid = db.execute("SELECT * FROM geographic_grids WHERE investigation_id=? AND id=?", (inv, parts[4])).fetchone()
+                    if grid is None:
+                        raise ApiError(404, "Grid not found in this investigation")
+                    boundary = db.execute("SELECT * FROM investigation_boundaries WHERE investigation_id=? AND id=?", (inv, grid["boundary_id"])).fetchone()
+                    if boundary is None:
+                        raise ApiError(500, "Grid boundary is missing")
+                    if len(parts) == 5:
+                        return _geo_result(lambda geo: geo.grid_metadata(grid, boundary))
+                    if len(parts) == 6 and parts[5] == "cells":
+                        query = parse_qs(parsed.query, keep_blank_values=True)
+                        if set(query) != {"xmin", "ymin", "xmax", "ymax"} or any(len(values) != 1 or len(values[0]) > 32 for values in query.values()):
+                            raise ApiError(400, "Four projected viewport bounds are required")
+                        try:
+                            bounds = [float(query[name][0]) for name in ("xmin", "ymin", "xmax", "ymax")]
+                        except ValueError as exc:
+                            raise ApiError(400, "Invalid viewport coordinate") from exc
+                        return _geo_result(lambda geo: geo.cells_in_window(grid, boundary, bounds))
+                    if len(parts) == 7 and parts[5] == "cells":
+                        cell = _geo_result(lambda geo: geo.get_cell(grid, boundary, parts[6]))
+                        if cell is None:
+                            raise ApiError(404, "Cell is outside the boundary")
+                        return cell
                 if len(parts) == 4 and parts[3] == "audit":
                     page = _page(parsed.query)
                     return _rows(db, "SELECT * FROM audit_events WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100 OFFSET ?", (inv, page * 100))
@@ -399,6 +445,41 @@ class Service:
                 raise ApiError(404, "Route not found")
             inv, kind = parts[2:]
             _investigation(db, inv, active=True)
+            if kind == "boundaries":
+                def create_boundary(geo):
+                    region = _enum(data, "region", set(geo.REGIONS))
+                    geometry_json, crs, area = geo.validate_boundary(data.get("geojson"), region)
+                    uncertainty = geo.number(data.get("uncertainty_m"), "boundary uncertainty", 0, 1_000_000)
+                    version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM investigation_boundaries WHERE investigation_id=?", (inv,)).fetchone()[0]
+                    boundary_id = _id()
+                    db.execute("INSERT INTO investigation_boundaries VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                               (boundary_id, inv, version, region, crs, geometry_json,
+                                _text(data, "source_label", 300), _text(data, "justification", 2000),
+                                uncertainty, area, geo.ENGINE_VERSION, _now()))
+                    _audit(db, inv, "boundary_created", "investigation_boundary", boundary_id)
+                    return {"id": boundary_id, "version": version, "crs": crs, "area_m2": area}
+                return _geo_result(create_boundary)
+            if kind == "grids":
+                def create_grid(geo):
+                    boundary_id = data.get("boundary_id")
+                    if not isinstance(boundary_id, str) or not re.fullmatch(r"[0-9a-f]{32}", boundary_id):
+                        raise ApiError(400, "Invalid boundary ID")
+                    boundary = db.execute("SELECT * FROM investigation_boundaries WHERE investigation_id=? AND id=?", (inv, boundary_id)).fetchone()
+                    if boundary is None:
+                        raise ApiError(404, "Boundary not found in this investigation")
+                    geo.boundary_geometry(boundary)
+                    resolution = data.get("resolution_m")
+                    if type(resolution) is not int or resolution not in geo.RESOLUTIONS_M:
+                        raise geo.GeoError("Unsupported grid resolution")
+                    reserve = geo.number(data.get("outside_reserve"), "outside reserve", 0, 1)
+                    if reserve >= 1:
+                        raise geo.GeoError("Outside reserve must be below 1")
+                    grid_id = _id()
+                    db.execute("INSERT INTO geographic_grids VALUES (?,?,?,?,?,?,?)",
+                               (grid_id, inv, boundary_id, resolution, reserve, geo.ENGINE_VERSION, _now()))
+                    _audit(db, inv, "grid_created", "geographic_grid", grid_id)
+                    return {"id": grid_id, "boundary_id": boundary_id, "resolution_m": resolution, "outside_reserve": reserve}
+                return _geo_result(create_grid)
             ident = _id()
             if kind == "sources":
                 db.execute("INSERT INTO sources VALUES (?,?,?,?,?,?,?)", (ident, inv, _text(data, "title"), _text(data, "creator", 300, False), _text(data, "locator", 1000, False), _text(data, "acquisition_method", 500), _now()))
@@ -653,6 +734,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, page, "text/html; charset=utf-8")
             elif path == "/app.js":
                 self._send(200, (ROOT / "frontend" / "generated" / "app.js").read_bytes(), "text/javascript; charset=utf-8")
+            elif path == "/geo.js":
+                self._send(200, (ROOT / "frontend" / "generated" / "geo.js").read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/style.css":
                 self._send(200, (ROOT / "frontend" / "style.css").read_bytes(), "text/css; charset=utf-8")
             else:
