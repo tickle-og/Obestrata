@@ -37,3 +37,17 @@ Run again in WSL Bash with `python3 scripts/measure_normal_operations.py`. Value
 | SQLite file size | 188,416 bytes |
 
 The current machine exposed two CPUs for this run. Repeat with `.venv/bin/python scripts/measure_geographic_window.py`. These are one local baseline, not throughput or latency guarantees. No broad CONUS-scale grid materialization or interactive browser memory benchmark was performed.
+
+## Broad two-region geographic baseline — 2026-12-07
+
+`scripts/measure_broad_geography.py` used new temporary synthetic storage to create invented broad CONUS and Alaska rectangles plus one small CONUS exclusion. It created one combined model with 1 km virtual cells, weights 0.6/0.4, and a 10% outside reserve. The summary assigns 0.54 mass to CONUS, 0.36 to Alaska, and 0.10 outside; floating-point total was 1.0000000000000002. The script requested a 19 km square window with 400 cells five times per region through direct local `Service` calls. No million-cell table was materialized. HTTP, browser rendering, cold Python startup, and sustained concurrent work are excluded.
+
+| Measurement | CONUS | Alaska |
+|---|---:|---:|
+| Eligible area | 3,776,076.97 km² | 2,634,263.55 km² |
+| Candidate-cell upper bound at 1 km | 5,043,900 | 3,331,020 |
+| Region detail | 17.49 ms | 48.43 ms |
+| 400-cell window median of five | 98.30 ms | 194.07 ms |
+| 400-cell window maximum of five | 128.29 ms | 205.32 ms |
+
+Combined-model creation took 739.07 ms and summary read 0.87 ms. Process RSS after both workloads was 67,808 KiB; the SQLite file was 241,664 bytes. The machine exposed two CPUs. Repeat with `.venv/bin/python scripts/measure_broad_geography.py`. These are a single synthetic local baseline, not latency or memory guarantees. The candidate counts are bounding-box upper estimates, not materialized or exact polygon-cell counts. Browser memory, large GeoPackage import throughput, and concurrent map traffic remain unmeasured.

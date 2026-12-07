@@ -17,7 +17,15 @@ The first geographic step extends the same investigation ID and audit system. It
 | G4: GIS and imagery | Local dataset registry, reproducible spatial query jobs, georeferencing and windowed imagery processing | Source/version/provenance checks, bounded resource tests, offline operation |
 | G5: orchestration | Persistent bounded job queue, permissions and zero-default external budget, proposals requiring review | Restart recovery, pause/resume, no unauthorized network or cost |
 
-G1a is implemented and verified with synthetic fixtures; see [project status](PROJECT_STATUS.md) and [performance](PERFORMANCE.md). G1b is the next geographic milestone. The real-data gate remains a separate prerequisite for any confidential research.
+G1a and G1b are implemented and verified with synthetic fixtures; see [project status](PROJECT_STATUS.md) and [performance](PERFORMANCE.md). G2, geographic evidence and reviewed annotations, is next. The real-data gate remains a separate prerequisite for any confidential research.
+
+## G1b implementation
+
+An immutable combined model selects one primary boundary in each included region, zero to eight exclusion boundary versions per region, a conditional weight for each region, a cell resolution, and one outside-region reserve. The region weights must sum to one. A cell's initial mass is `(1 − outside_reserve) × region_weight × clipped_eligible_cell_area / eligible_region_area`. Exclusions subtract geometry before area and cells are calculated. Each region retains its own projection; geographic probability mass is combined as dimensionless weights rather than by mixing projected coordinates. Regional summaries expose the selected boundary, eligible area, region mass, and an upper bound on virtual candidate cells. No bulk grid table is created.
+
+Locally supplied synthetic GeoJSON or GeoPackage vector features can become a boundary or an offline reference layer. Reference layers are user-provided context geometry, not bundled authoritative basemap data. The GeoPackage path reads a maximum 2 MiB, one 2D feature table, and at most 100 polygon or line features; it accepts EPSG:4326, 5070, and 3338 and stores extracted WGS84 geometry plus a SHA-256 digest of the supplied file. The original GeoPackage bytes are not retained by this importer. Map drawing creates a new immutable boundary version from projected clicks in the selected region. These inputs remain subject to the synthetic-only privacy gate.
+
+Projection uncertainty remains tied to the chosen CRS, source accuracy, and straight-line treatment of input polygon segments. The numeric region weights and exclusions are explicit user assumptions, not calibrated evidence or verified absence. The local reference layer has no terrain, ownership, or ground-access authority. Complex GeoPackages, large vector datasets, imagery, tiled basemaps, and spatial evidence updates are outside G1b.
 
 ## G1a design limits
 

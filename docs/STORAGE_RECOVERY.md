@@ -1,6 +1,6 @@
 # Storage recovery (synthetic development data only)
 
-The application now uses database schema version 5. Migrations change the schema and its version marker in one SQLite transaction. Existing version-1 through version-4 databases upgrade automatically. A complete version-1 schema left with version marker 0 by the original release is recognized and upgraded; an unknown or partial schema stops startup without repair.
+The application now uses database schema version 6. Migrations change the schema and its version marker in one SQLite transaction. Existing version-1 through version-5 databases upgrade automatically. A complete version-1 schema left with version marker 0 by the original release is recognized and upgraded; an unknown or partial schema stops startup without repair.
 
 An import first creates a database journal row, writes a staged file, flushes it, stores its SHA-256, publishes the file, and commits the final asset row while removing the journal row. A single-instance lock prevents two application processes from recovering and importing against the same data directory concurrently. Startup checks every sealed journal entry. If a staged or published file has the expected size and SHA-256, it completes the asset record. The file is then available for normal checksum verification.
 

@@ -14,13 +14,13 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_JSON = 64 * 1024
 MAX_ASSET = 20 * 1024 * 1024
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 CLASSES = {"public", "internal", "confidential", "restricted", "synthetic"}
 KINDS = {"fact", "observation", "inference", "speculation", "contradiction", "unknown", "disproven"}
 
@@ -132,6 +132,9 @@ def migrate(root: Path):
             version = 4
         if version == 4:
             db.executescript((ROOT / "backend" / "005_geographic_foundation.sql").read_text())
+            version = 5
+        if version == 5:
+            db.executescript((ROOT / "backend" / "006_broad_geography.sql").read_text())
     finally:
         db.close()
     os.chmod(root / "bme.sqlite3", 0o600)
@@ -291,6 +294,50 @@ def _geo_result(operation):
         raise ApiError(exc.status, str(exc)) from exc
 
 
+def _save_boundary(db, inv, geo, data, geometry_json, crs, area, source_format="geojson", source_sha256=None, source_table=None):
+    version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM investigation_boundaries WHERE investigation_id=?", (inv,)).fetchone()[0]
+    boundary_id = _id()
+    db.execute("INSERT INTO investigation_boundaries (id,investigation_id,version,region,crs,geometry_json,source_label,justification,uncertainty_m,projected_area_m2,engine_version,created_at,source_format,source_sha256,source_table) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               (boundary_id, inv, version, _enum(data, "region", set(geo.REGIONS)), crs, geometry_json,
+                _text(data, "source_label", 300), _text(data, "justification", 2000),
+                geo.number(data.get("uncertainty_m"), "boundary uncertainty", 0, 1_000_000),
+                area, geo.ENGINE_VERSION, _now(), source_format, source_sha256, source_table))
+    _audit(db, inv, "boundary_created", "investigation_boundary", boundary_id)
+    return {"id": boundary_id, "version": version, "crs": crs, "area_m2": area}
+
+
+def _save_reference_layer(db, inv, geo, data, geometry_json, source_format, source_sha256=None, source_table=None):
+    layer_id = _id()
+    db.execute("INSERT INTO geographic_reference_layers VALUES (?,?,?,?,?,?,?,?,?,?)",
+               (layer_id, inv, _enum(data, "region", set(geo.REGIONS)), geometry_json,
+                _text(data, "source_label", 300), source_format, source_sha256, source_table,
+                geo.ENGINE_VERSION, _now()))
+    _audit(db, inv, "reference_layer_created", "geographic_reference_layer", layer_id)
+    return {"id": layer_id, "source_format": source_format}
+
+
+def _model_region_rows(db, inv, model_id, region):
+    model = db.execute("SELECT * FROM geographic_models WHERE investigation_id=? AND id=?", (inv, model_id)).fetchone()
+    if model is None:
+        raise ApiError(404, "Geographic model not found")
+    item = db.execute("SELECT * FROM geographic_model_regions WHERE investigation_id=? AND model_id=? AND region=?", (inv, model_id, region)).fetchone()
+    if item is None:
+        raise ApiError(404, "Region not in this model")
+    primary = db.execute("SELECT * FROM investigation_boundaries WHERE investigation_id=? AND id=?", (inv, item["boundary_id"])).fetchone()
+    exclusions = db.execute("SELECT b.* FROM geographic_model_exclusions AS x JOIN investigation_boundaries AS b ON b.id=x.boundary_id WHERE x.investigation_id=? AND x.model_id=? AND x.region=? ORDER BY b.id", (inv, model_id, region)).fetchall()
+    return model, item, primary, exclusions
+
+
+def _viewport_bounds(query_string):
+    query = parse_qs(query_string, keep_blank_values=True)
+    if set(query) != {"xmin", "ymin", "xmax", "ymax"} or any(len(values) != 1 or len(values[0]) > 32 for values in query.values()):
+        raise ApiError(400, "Four projected viewport bounds are required")
+    try:
+        return [float(query[name][0]) for name in ("xmin", "ymin", "xmax", "ymax")]
+    except ValueError as exc:
+        raise ApiError(400, "Invalid viewport coordinate") from exc
+
+
 class Service:
     def __init__(self, root: Path):
         self.root = root
@@ -362,9 +409,45 @@ class Service:
                 if len(parts) == 4 and parts[3] == "links":
                     return _rows(db, "SELECT * FROM evidence_hypotheses WHERE investigation_id=? ORDER BY created_at DESC", (inv,))
                 if len(parts) == 4 and parts[3] == "boundaries":
-                    return _rows(db, "SELECT id,investigation_id,version,region,crs,source_label,justification,uncertainty_m,projected_area_m2,created_at FROM investigation_boundaries WHERE investigation_id=? ORDER BY version DESC", (inv,))
+                    return _rows(db, "SELECT id,investigation_id,version,region,crs,source_label,justification,uncertainty_m,projected_area_m2,source_format,source_sha256,source_table,created_at FROM investigation_boundaries WHERE investigation_id=? ORDER BY version DESC", (inv,))
                 if len(parts) == 4 and parts[3] == "grids":
                     return _rows(db, "SELECT * FROM geographic_grids WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC", (inv,))
+                if len(parts) == 4 and parts[3] == "models":
+                    return _rows(db, "SELECT id,investigation_id,version,resolution_m,outside_reserve,source_label,justification,created_at FROM geographic_models WHERE investigation_id=? ORDER BY version DESC", (inv,))
+                if len(parts) == 4 and parts[3] == "reference-layers":
+                    return _rows(db, "SELECT id,investigation_id,region,source_label,source_format,source_sha256,source_table,created_at FROM geographic_reference_layers WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC", (inv,))
+                if len(parts) == 5 and parts[3] == "reference-layers":
+                    layer = db.execute("SELECT * FROM geographic_reference_layers WHERE investigation_id=? AND id=?", (inv, parts[4])).fetchone()
+                    if layer is None:
+                        raise ApiError(404, "Reference layer not found")
+                    def layer_detail(geo):
+                        if layer["engine_version"] != geo.ENGINE_VERSION:
+                            raise geo.GeoError("Geographic engine version changed; review this layer", 409)
+                        geom = geo.shape(json.loads(layer["geometry_json"]))
+                        local = geo.reproject(geom, "EPSG:4326", geo.REGIONS[layer["region"]]["crs"])
+                        return {"id": layer["id"], "region": layer["region"], "source_label": layer["source_label"],
+                                "source_format": layer["source_format"], "crs": geo.REGIONS[layer["region"]]["crs"],
+                                "projected_geometry": geo.mapping(local)}
+                    return _geo_result(layer_detail)
+                if len(parts) >= 5 and parts[3] == "models":
+                    model = db.execute("SELECT * FROM geographic_models WHERE investigation_id=? AND id=?", (inv, parts[4])).fetchone()
+                    if model is None:
+                        raise ApiError(404, "Geographic model not found")
+                    if len(parts) == 5:
+                        if model["engine_version"] != _geo().ENGINE_VERSION:
+                            raise ApiError(409, "Geographic engine version changed; review this model before analysis")
+                        rows = _rows(db, "SELECT region,boundary_id,weight,eligible_area_m2 FROM geographic_model_regions WHERE investigation_id=? AND model_id=? ORDER BY region", (inv, parts[4]))
+                        return {"id": model["id"], "version": model["version"], "resolution_m": model["resolution_m"],
+                                "outside_reserve": model["outside_reserve"], "source_label": model["source_label"],
+                                "model_label": "Uncalibrated area-weighted initial prior",
+                                "regions": [{**row, "probability": (1-model["outside_reserve"])*row["weight"]} for row in rows]}
+                    if len(parts) in (7, 8) and parts[5] == "regions":
+                        model, item, primary, exclusions = _model_region_rows(db, inv, parts[4], parts[6])
+                        if len(parts) == 7:
+                            return _geo_result(lambda geo: geo.model_region_metadata(model, item, primary, exclusions))
+                        if parts[7] == "cells":
+                            bounds = _viewport_bounds(parsed.query)
+                            return _geo_result(lambda geo: geo.model_region_cells(model, item, primary, exclusions, bounds))
                 if len(parts) >= 5 and parts[3] == "grids":
                     grid = db.execute("SELECT * FROM geographic_grids WHERE investigation_id=? AND id=?", (inv, parts[4])).fetchone()
                     if grid is None:
@@ -375,13 +458,7 @@ class Service:
                     if len(parts) == 5:
                         return _geo_result(lambda geo: geo.grid_metadata(grid, boundary))
                     if len(parts) == 6 and parts[5] == "cells":
-                        query = parse_qs(parsed.query, keep_blank_values=True)
-                        if set(query) != {"xmin", "ymin", "xmax", "ymax"} or any(len(values) != 1 or len(values[0]) > 32 for values in query.values()):
-                            raise ApiError(400, "Four projected viewport bounds are required")
-                        try:
-                            bounds = [float(query[name][0]) for name in ("xmin", "ymin", "xmax", "ymax")]
-                        except ValueError as exc:
-                            raise ApiError(400, "Invalid viewport coordinate") from exc
+                        bounds = _viewport_bounds(parsed.query)
                         return _geo_result(lambda geo: geo.cells_in_window(grid, boundary, bounds))
                     if len(parts) == 7 and parts[5] == "cells":
                         cell = _geo_result(lambda geo: geo.get_cell(grid, boundary, parts[6]))
@@ -449,16 +526,78 @@ class Service:
                 def create_boundary(geo):
                     region = _enum(data, "region", set(geo.REGIONS))
                     geometry_json, crs, area = geo.validate_boundary(data.get("geojson"), region)
-                    uncertainty = geo.number(data.get("uncertainty_m"), "boundary uncertainty", 0, 1_000_000)
-                    version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM investigation_boundaries WHERE investigation_id=?", (inv,)).fetchone()[0]
-                    boundary_id = _id()
-                    db.execute("INSERT INTO investigation_boundaries VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                               (boundary_id, inv, version, region, crs, geometry_json,
-                                _text(data, "source_label", 300), _text(data, "justification", 2000),
-                                uncertainty, area, geo.ENGINE_VERSION, _now()))
-                    _audit(db, inv, "boundary_created", "investigation_boundary", boundary_id)
-                    return {"id": boundary_id, "version": version, "crs": crs, "area_m2": area}
+                    return _save_boundary(db, inv, geo, data, geometry_json, crs, area)
                 return _geo_result(create_boundary)
+            if kind == "drawn-boundaries":
+                def create_drawn(geo):
+                    region = _enum(data, "region", set(geo.REGIONS))
+                    geometry_json, crs, area = geo.drawn_boundary(data.get("projected_points"), region)
+                    return _save_boundary(db, inv, geo, data, geometry_json, crs, area, "drawn")
+                return _geo_result(create_drawn)
+            if kind == "reference-layers":
+                def create_layer(geo):
+                    region = _enum(data, "region", set(geo.REGIONS))
+                    geometry_json, _ = geo.validate_reference_layer(data.get("geojson"), region)
+                    return _save_reference_layer(db, inv, geo, data, geometry_json, "geojson")
+                return _geo_result(create_layer)
+            if kind == "models":
+                def create_model(geo):
+                    inputs = data.get("regions")
+                    if not isinstance(inputs, list) or not 1 <= len(inputs) <= 2:
+                        raise geo.GeoError("Choose one or two geographic regions")
+                    prepared = []
+                    seen = set()
+                    for entry in inputs:
+                        if not isinstance(entry, dict):
+                            raise geo.GeoError("Invalid region entry")
+                        region = entry.get("region")
+                        if not isinstance(region, str) or region not in geo.REGIONS or region in seen:
+                            raise geo.GeoError("Each supported region may appear once")
+                        seen.add(region)
+                        boundary_id = entry.get("boundary_id")
+                        if not isinstance(boundary_id, str) or not re.fullmatch(r"[0-9a-f]{32}", boundary_id):
+                            raise geo.GeoError("Invalid primary boundary ID")
+                        primary = db.execute("SELECT * FROM investigation_boundaries WHERE investigation_id=? AND id=?", (inv, boundary_id)).fetchone()
+                        if primary is None or primary["region"] != region:
+                            raise geo.GeoError("Primary boundary must belong to the selected region and investigation")
+                        exclusion_ids = entry.get("exclusion_ids", [])
+                        if (not isinstance(exclusion_ids, list) or len(exclusion_ids) > 8 or
+                            any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{32}", item) for item in exclusion_ids) or
+                            len(set(exclusion_ids)) != len(exclusion_ids) or boundary_id in exclusion_ids):
+                            raise geo.GeoError("Choose up to eight distinct exclusion boundaries")
+                        exclusions = []
+                        for exclusion_id in exclusion_ids:
+                            row = db.execute("SELECT * FROM investigation_boundaries WHERE investigation_id=? AND id=?", (inv, exclusion_id)).fetchone()
+                            if row is None or row["region"] != region:
+                                raise geo.GeoError("Exclusion must belong to the selected region and investigation")
+                            exclusions.append(row)
+                        weight = geo.number(entry.get("weight"), "region weight", 0, 1)
+                        if weight <= 0:
+                            raise geo.GeoError("Region weight must be positive")
+                        local = geo.eligible_geometry(primary, exclusions)
+                        prepared.append((region, boundary_id, exclusion_ids, weight, local.area))
+                    if not abs(sum(row[3] for row in prepared) - 1) <= 1e-9:
+                        raise geo.GeoError("Region weights must sum to 1")
+                    resolution = data.get("resolution_m")
+                    if type(resolution) is not int or resolution not in geo.MODEL_RESOLUTIONS_M:
+                        raise geo.GeoError("Unsupported model resolution")
+                    reserve = geo.number(data.get("outside_reserve"), "outside reserve", 0, 1)
+                    if reserve >= 1:
+                        raise geo.GeoError("Outside reserve must be below 1")
+                    version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM geographic_models WHERE investigation_id=?", (inv,)).fetchone()[0]
+                    model_id = _id()
+                    db.execute("INSERT INTO geographic_models VALUES (?,?,?,?,?,?,?,?,?)",
+                               (model_id, inv, version, resolution, reserve, _text(data, "source_label", 300),
+                                _text(data, "justification", 2000), geo.ENGINE_VERSION, _now()))
+                    for region, boundary_id, exclusion_ids, weight, area in prepared:
+                        db.execute("INSERT INTO geographic_model_regions VALUES (?,?,?,?,?,?)",
+                                   (model_id, inv, region, boundary_id, weight, area))
+                        for exclusion_id in exclusion_ids:
+                            db.execute("INSERT INTO geographic_model_exclusions VALUES (?,?,?,?)",
+                                       (model_id, inv, region, exclusion_id))
+                    _audit(db, inv, "geographic_model_created", "geographic_model", model_id)
+                    return {"id": model_id, "version": version, "outside_reserve": reserve}
+                return _geo_result(create_model)
             if kind == "grids":
                 def create_grid(geo):
                     boundary_id = data.get("boundary_id")
@@ -611,6 +750,38 @@ class Service:
             _audit(db, inv, action, entity_type, ident)
             return {"id": ident, "deleted": True}
 
+    def import_geopackage(self, inv, stream, length, purpose, region, source_label, table_name="", justification="Imported synthetic GeoPackage feature table", uncertainty_m=0):
+        from backend.geopackage import MAX_GPKG_BYTES
+        if not isinstance(length, int) or not 0 < length <= MAX_GPKG_BYTES:
+            raise ApiError(413, "GeoPackage must be 1 byte to 2 MiB")
+        chunks = []
+        remaining = length
+        while remaining:
+            chunk = stream.read(min(65536, remaining))
+            if not chunk:
+                raise ApiError(400, "Incomplete GeoPackage upload")
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        def import_file(geo):
+            from backend import geopackage
+            extracted = geopackage.extract(data, region, purpose, table_name)
+            provenance = {"region": region, "source_label": source_label,
+                          "justification": justification, "uncertainty_m": uncertainty_m}
+            digest = hashlib.sha256(data).hexdigest()
+            with db_session(self.root) as db:
+                db.execute("BEGIN IMMEDIATE")
+                _investigation(db, inv, active=True)
+                if purpose == "boundary":
+                    return {**_save_boundary(db, inv, geo, provenance, extracted["geometry_json"],
+                                             extracted["crs"], extracted["area_m2"], "geopackage", digest,
+                                             extracted["table"]), "source_sha256": digest,
+                            "feature_count": extracted["feature_count"]}
+                return {**_save_reference_layer(db, inv, geo, provenance, extracted["geometry_json"],
+                                                "geopackage", digest, extracted["table"]),
+                        "source_sha256": digest, "feature_count": extracted["feature_count"]}
+        return _geo_result(import_file)
+
     def upload(self, inv, source_id, filename, mime, stream, length):
         if not isinstance(length, int) or length < 1 or length > MAX_ASSET:
             raise ApiError(413, "Asset must be between 1 byte and 20 MB")
@@ -712,6 +883,20 @@ class Handler(BaseHTTPRequestHandler):
                     except ValueError:
                         raise ApiError(400, "Invalid content length")
                     result = self.service.upload(parts[2], self.headers.get("X-BME-Source", ""), self.headers.get("X-BME-Filename", ""), self.headers.get("Content-Type", ""), self.rfile, length)
+                elif self.command == "POST" and path.startswith("/api/investigations/") and path.endswith("/geopackage"):
+                    parts = path.strip("/").split("/")
+                    if len(parts) != 4 or self.headers.get("Content-Type") not in ("application/geopackage+sqlite3", "application/octet-stream"):
+                        raise ApiError(415, "GeoPackage binary content type required")
+                    try:
+                        length = int(self.headers.get("Content-Length", "-1"))
+                        uncertainty = float(self.headers.get("X-BME-Uncertainty-M", "0"))
+                    except ValueError as exc:
+                        raise ApiError(400, "Invalid GeoPackage upload metadata") from exc
+                    result = self.service.import_geopackage(
+                        parts[2], self.rfile, length, self.headers.get("X-BME-Purpose", ""),
+                        self.headers.get("X-BME-Region", ""), unquote(self.headers.get("X-BME-Source-Label", "")),
+                        unquote(self.headers.get("X-BME-Table", "")), unquote(self.headers.get("X-BME-Justification", "Imported synthetic GeoPackage feature table")),
+                        uncertainty)
                 else:
                     if self.headers.get("Content-Type") != "application/json":
                         raise ApiError(415, "JSON content type required")

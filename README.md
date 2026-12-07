@@ -1,6 +1,6 @@
 # BME Investigation Lab
 
-A local, synthetic-data development foundation for evidence-led investigations. The UI supports investigation, source, original asset, evidence, hypothesis, and evidence relationship records, with metadata edits, guarded removal, and investigation archive/restore. An optional geographic workspace adds versioned synthetic GeoJSON boundaries, equal-area grids, an offline map, and initial-prior cell inspection. It does **not** have the live-data encryption, operational backup validation, or network isolation needed for real confidential research.
+A local, synthetic-data development foundation for evidence-led investigations. The UI supports investigation, source, original asset, evidence, hypothesis, and evidence relationship records, with metadata edits, guarded removal, and investigation archive/restore. The geographic workspace adds versioned synthetic boundaries, combined CONUS/Alaska prior models, exclusions, offline reference layers, GeoPackage extraction, map drawing, and cell inspection. It does **not** have the live-data encryption, operational backup validation, or network isolation needed for real confidential research.
 
 ## Run in WSL Bash
 
@@ -23,7 +23,7 @@ On restart, the service finishes fully written imports whose size and checksum m
 
 The **Interrupted imports** panel records append-only review decisions and notes without deleting or moving bytes. The **Audit history** panel lists recent actions; **Record change history** retains prior and new metadata values. **Remove from active list** archives an investigation and keeps its data on disk; restore it from the same panel. Original files cannot be edited or deleted in the UI. An offline encrypted backup and verified restore are available for synthetic data only; see [backup and restore](docs/BACKUP_AND_RESTORE.md).
 
-The [synthetic geographic workspace](docs/GEO_WORKSPACE.md) explains boundary entry, supported GeoJSON, regional projections, virtual grid cells, outside-region probability reserve, and map interaction. Geographic probabilities are an uncalibrated initial model; geographic evidence assessment, search ranking, and autonomous agents remain future milestones in the [roadmap](docs/ROADMAP.md).
+The [synthetic geographic workspace](docs/GEO_WORKSPACE.md) explains boundary entry, supported GeoJSON/GeoPackage subsets, combined regional models, exclusions, offline reference layers, drawing, virtual grid cells, and outside-region probability reserve. Geographic probabilities are an uncalibrated initial model; geographic evidence assessment, search ranking, and autonomous agents remain future milestones in the [roadmap](docs/ROADMAP.md).
 
 Run checks in WSL Bash:
 
@@ -33,6 +33,7 @@ Run checks in WSL Bash:
 npm run test:browser
 python3 scripts/measure_normal_operations.py
 .venv/bin/python scripts/measure_geographic_window.py
+.venv/bin/python scripts/measure_broad_geography.py
 ```
 
 Browser tests require the optional project-local Playwright dependency and headless Chromium shell; setup is in [development instructions](docs/DEVELOPMENT.md). The HTTP and browser tests bind only to `127.0.0.1`; a restricted sandbox may require local permission. See [project status](docs/PROJECT_STATUS.md), [performance measurements](docs/PERFORMANCE.md), and the [master specification](docs/MASTER_SPEC.md).

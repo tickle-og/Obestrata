@@ -76,7 +76,7 @@ class AppTests(unittest.TestCase):
         stored.write_bytes(b"tampered")
         self.assertFalse(restarted.get(f"/api/investigations/{inv}/assets/{asset['id']}/verify")["matches"])
         with connect(self.root) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
 
     def test_migrations_are_atomic_and_adopt_complete_legacy_schema(self):
         migration_dir = Path(__file__).resolve().parents[1] / "backend"
@@ -85,6 +85,7 @@ class AppTests(unittest.TestCase):
         third = (migration_dir / "003_reviews_audit.sql").read_text()
         fourth = (migration_dir / "004_record_changes.sql").read_text()
         fifth = (migration_dir / "005_geographic_foundation.sql").read_text()
+        sixth = (migration_dir / "006_broad_geography.sql").read_text()
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-") as tmp:
             root = Path(tmp)
             db_path = root / "bme.sqlite3"
@@ -101,7 +102,7 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
             Service(root)
             with sqlite3.connect(db_path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='asset_imports'").fetchone()[0], 1)
                 self.assertEqual(db.execute("SELECT title FROM investigations").fetchone()[0], "Synthetic legacy case")
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-v3-") as tmp:
@@ -118,7 +119,7 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='audit_events'").fetchone()[0], 0)
             Service(root)
             with sqlite3.connect(db_path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-v4-") as tmp:
             root = Path(tmp)
             db_path = root / "bme.sqlite3"
@@ -134,7 +135,7 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='record_history'").fetchone()[0], 0)
             Service(root)
             with sqlite3.connect(db_path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-v5-") as tmp:
             root = Path(tmp)
             db_path = root / "bme.sqlite3"
@@ -149,7 +150,23 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='geographic_grids'").fetchone()[0], 0)
             Service(root)
             with sqlite3.connect(db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
+        with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-v6-") as tmp:
+            root = Path(tmp)
+            db_path = root / "bme.sqlite3"
+            db = sqlite3.connect(db_path)
+            for script in (first, second, third, fourth, fifth):
+                db.executescript(script)
+            with self.assertRaises(sqlite3.OperationalError):
+                db.executescript(sixth.replace("COMMIT;", "SELECT missing_function();\nCOMMIT;"))
+            db.close()
+            with sqlite3.connect(db_path) as db:
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='geographic_models'").fetchone()[0], 0)
+                self.assertEqual([row[1] for row in db.execute("PRAGMA table_info(investigation_boundaries)")].count("source_format"), 0)
+            Service(root)
+            with sqlite3.connect(db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-migration-v2-") as tmp:
             root = Path(tmp)
             db_path = root / "bme.sqlite3"
@@ -163,7 +180,7 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='asset_imports'").fetchone()[0], 0)
             Service(root)
             with sqlite3.connect(db_path) as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
 
     def test_unknown_partial_schema_is_left_untouched(self):
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-partial-") as tmp:

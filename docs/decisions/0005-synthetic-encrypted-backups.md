@@ -9,3 +9,5 @@ Context: the repository needs a tested backup/restore path without adding a daem
 Consequences: synthetic backup tests cover round trip and failure cases. The tool is offline and bounded to 10,000 files and 2 GiB, but the running database remains unencrypted; plaintext staging, swap, filesystem snapshots, key handling, cross-machine portability, and operational restore are not yet covered. New archives use schema version 4; restore accepts versions 3 and 4, then startup migrates a restored version-3 database. Reconsider this design during the real-data gate.
 
 Update, 2026-12-06: the geographic foundation advances the live schema and new backup archives to version 5. Restore accepts schema-3, schema-4, and schema-5 archives; older archives migrate on launch. The other limitations above remain.
+
+Update, 2026-12-07: the broad geographic foundation advances the live schema and new archives to version 6. Restore also accepts schema-5 archives and migrates them on launch.

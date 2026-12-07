@@ -1,9 +1,13 @@
 type Request = <T>(path: string, options?: RequestInit) => Promise<T>;
 type GeoShape = { type: string; coordinates?: unknown; geometries?: GeoShape[] };
-type Boundary = { id: string; version: number; region: string; crs: string; source_label: string; projected_area_m2: number };
+type Boundary = { id: string; version: number; region: string; crs: string; source_label: string; projected_area_m2: number; source_format?: string };
 type Grid = { id: string; boundary_id: string; resolution_m: number; outside_reserve: number };
-type GridDetail = Grid & { crs: string; boundary_version: number; projected_bounds: number[]; projected_boundary: GeoShape; boundary_area_m2: number; model_label: string };
+type GridDetail = Grid & { crs: string; region: string; boundary_version: number; projected_bounds: number[]; projected_boundary: GeoShape; boundary_area_m2?: number; eligible_area_m2?: number; region_probability?: number; candidate_cell_upper_bound?: number; model_label: string };
 type Cell = { id: string; projected_geometry: GeoShape; projected_bounds: number[]; centroid_projected: number[]; centroid_lonlat: number[]; nominal_area_m2: number; effective_area_m2: number; prior_probability: number; outside_reserve: number; status: string };
+type Model = { id: string; version: number; resolution_m: number; outside_reserve: number; source_label: string };
+type ModelSummary = Model & { regions: { region: string; weight: number; eligible_area_m2: number; probability: number }[] };
+type ReferenceLayer = { id: string; region: string; source_label: string; source_format: string };
+type ReferenceDetail = ReferenceLayer & { crs: string; projected_geometry: GeoShape };
 type View = [number, number, number, number];
 
 const svgNS = 'http://www.w3.org/2000/svg';
@@ -15,6 +19,8 @@ function pathFor(shape: GeoShape): string {
   const ringPath = (ring: number[][]) => ring.map((point, index) => `${index ? 'L' : 'M'}${point[0]},${-point[1]}`).join(' ') + ' Z';
   if (shape.type === 'Polygon') return (shape.coordinates as number[][][]).map(ringPath).join(' ');
   if (shape.type === 'MultiPolygon') return (shape.coordinates as number[][][][]).flatMap(polygon => polygon.map(ringPath)).join(' ');
+  if (shape.type === 'LineString') return (shape.coordinates as number[][]).map((point, index) => `${index ? 'L' : 'M'}${point[0]},${-point[1]}`).join(' ');
+  if (shape.type === 'MultiLineString') return (shape.coordinates as number[][][]).map(line => pathFor({ type: 'LineString', coordinates: line })).join(' ');
   if (shape.type === 'GeometryCollection') return (shape.geometries || []).map(pathFor).join(' ');
   return '';
 }
@@ -30,36 +36,66 @@ export class GeoWorkspace {
   private busy: (value: boolean) => void;
   private boundaries: Boundary[] = [];
   private grids: Grid[] = [];
+  private models: Model[] = [];
+  private layers: ReferenceLayer[] = [];
   private detail: GridDetail | null = null;
+  private reference: ReferenceDetail | null = null;
   private cells: Cell[] = [];
   private view: View | null = null;
   private generation = 0;
   private timer = 0;
   private drag: { x: number; y: number; view: View } | null = null;
   private dragMoved = false;
+  private drawing: [number, number][] | null = null;
+  private currentInvestigation = '';
 
   constructor(request: Request, activeInvestigation: () => string, message: (value: string) => void, busy: (value: boolean) => void) {
     this.request = request; this.activeInvestigation = activeInvestigation; this.message = message; this.busy = busy;
     get<HTMLFormElement>('boundary-form').addEventListener('submit', event => { void this.createBoundary(event); });
     get<HTMLFormElement>('grid-form').addEventListener('submit', event => { void this.createGrid(event); });
+    get<HTMLFormElement>('model-form').addEventListener('submit', event => { void this.createModel(event); });
+    get<HTMLFormElement>('reference-form').addEventListener('submit', event => { void this.createReference(event); });
+    get<HTMLFormElement>('geopackage-form').addEventListener('submit', event => { void this.importGeopackage(event); });
     get<HTMLSelectElement>('boundary-select').addEventListener('change', () => {
       this.fillGrids(''); void this.loadGrid().catch(error => this.message(error instanceof Error ? error.message : 'Grid failed'));
     });
     get<HTMLSelectElement>('grid-select').addEventListener('change', () => {
+      if (get<HTMLSelectElement>('grid-select').value) get<HTMLSelectElement>('model-select').value = '';
       void this.loadGrid().catch(error => this.message(error instanceof Error ? error.message : 'Grid failed'));
     });
+    get<HTMLSelectElement>('model-select').addEventListener('change', () => {
+      if (get<HTMLSelectElement>('model-select').value) get<HTMLSelectElement>('grid-select').value = '';
+      void this.loadGrid().catch(error => this.message(error instanceof Error ? error.message : 'Model failed'));
+    });
+    get<HTMLSelectElement>('model-region').addEventListener('change', () => {
+      void this.loadGrid().catch(error => this.message(error instanceof Error ? error.message : 'Region failed'));
+    });
+    get<HTMLSelectElement>('reference-select').addEventListener('change', () => {
+      void this.loadReference().catch(error => this.message(error instanceof Error ? error.message : 'Layer failed'));
+    });
+    get<HTMLButtonElement>('geo-draw-start').addEventListener('click', () => this.startDrawing());
+    get<HTMLButtonElement>('geo-draw-finish').addEventListener('click', () => { void this.finishDrawing(); });
+    get<HTMLButtonElement>('geo-draw-cancel').addEventListener('click', () => this.cancelDrawing());
     get<HTMLButtonElement>('geo-zoom-in').addEventListener('click', () => this.zoom(0.5));
     get<HTMLButtonElement>('geo-zoom-out').addEventListener('click', () => this.zoom(2));
     get<HTMLButtonElement>('geo-fit').addEventListener('click', () => this.fit());
     const map = get<SVGSVGElement>('geo-map');
+    map.addEventListener('click', event => {
+      if (!this.drawing || !this.view) return;
+      const position = map.createSVGPoint(); position.x = event.clientX; position.y = event.clientY;
+      const matrix = map.getScreenCTM(); if (!matrix) return;
+      const point = position.matrixTransform(matrix.inverse());
+      this.drawing.push([point.x, -point.y]); this.draw();
+      get<HTMLElement>('geo-map-note').textContent = `${this.drawing.length} drawing vertices. Choose Save drawing when ready.`;
+    });
     map.addEventListener('wheel', event => { event.preventDefault(); this.zoom(event.deltaY > 0 ? 1.5 : 1 / 1.5); }, { passive: false });
     map.addEventListener('pointerdown', event => {
-      if (!this.view) return;
+      if (!this.view || this.drawing) return;
       this.drag = { x: event.clientX, y: event.clientY, view: [...this.view] as View };
       this.dragMoved = false;
     });
     map.addEventListener('pointermove', event => {
-      if (!this.drag) return;
+      if (!this.drag || this.drawing) return;
       const dx = event.clientX - this.drag.x, dy = event.clientY - this.drag.y;
       if (!this.dragMoved && Math.abs(dx) + Math.abs(dy) > 3) {
         this.dragMoved = true;
@@ -77,18 +113,32 @@ export class GeoWorkspace {
     map.addEventListener('pointercancel', () => { this.drag = null; });
   }
 
-  async refresh(inv: string, chooseBoundary = '', chooseGrid = '') {
+  async refresh(inv: string, chooseBoundary = '', chooseGrid = '', chooseModel = '', chooseLayer = '') {
+    if (inv !== this.currentInvestigation) {
+      this.currentInvestigation = inv;
+      this.detail = null; this.reference = null; this.cells = []; this.view = null; this.drawing = null;
+      get<SVGSVGElement>('geo-map').classList.remove('drawing'); this.draw();
+    }
     get<HTMLElement>('geography-workspace').hidden = !inv;
     this.generation++;
-    if (!inv) { this.detail = null; this.cells = []; this.view = null; this.draw(); return; }
+    if (!inv) { this.detail = null; this.reference = null; this.cells = []; this.view = null; this.draw(); return; }
     const boundarySelect = get<HTMLSelectElement>('boundary-select');
     const gridSelect = get<HTMLSelectElement>('grid-select');
+    const modelSelect = get<HTMLSelectElement>('model-select');
+    const layerSelect = get<HTMLSelectElement>('reference-select');
     const previousBoundary = chooseBoundary || boundarySelect.value;
     const previousGrid = chooseGrid || gridSelect.value;
+    const previousModel = chooseModel || modelSelect.value;
+    const previousLayer = chooseLayer || layerSelect.value;
     this.boundaries = await this.request<Boundary[]>(`/api/investigations/${inv}/boundaries`);
     this.grids = await this.request<Grid[]>(`/api/investigations/${inv}/grids`);
+    this.models = await this.request<Model[]>(`/api/investigations/${inv}/models`);
+    this.layers = await this.request<ReferenceLayer[]>(`/api/investigations/${inv}/reference-layers`);
     this.fillBoundaries(previousBoundary);
     this.fillGrids(previousGrid);
+    this.fillModels(previousModel);
+    this.fillLayers(previousLayer);
+    if (chooseModel) gridSelect.value = '';
     await this.loadGrid();
   }
 
@@ -100,6 +150,45 @@ export class GeoWorkspace {
       option.textContent = `v${row.version} · ${row.source_label} · ${row.crs}`; select.append(option);
     }
     select.value = this.boundaries.some(row => row.id === preferred) ? preferred : '';
+    for (const region of ['conus', 'alaska']) {
+      for (const role of ['boundary', 'exclusion']) {
+        const target = get<HTMLSelectElement>(`model-${region}-${role}`);
+        const previous = target.value;
+        const previousExclusions = Array.from(target.selectedOptions, option => option.value);
+        target.replaceChildren();
+        if (role === 'boundary') {
+          const blank = document.createElement('option'); blank.value = '';
+          blank.textContent = 'No region'; target.append(blank);
+        }
+        for (const row of this.boundaries.filter(item => item.region === region)) {
+          const option = document.createElement('option'); option.value = row.id;
+          option.textContent = `v${row.version} · ${row.source_label}`;
+          if (role === 'exclusion') option.selected = previousExclusions.includes(row.id);
+          target.append(option);
+        }
+        if (role === 'boundary') target.value = this.boundaries.some(item => item.id === previous && item.region === region) ? previous : '';
+      }
+    }
+  }
+
+  private fillModels(preferred: string) {
+    const select = get<HTMLSelectElement>('model-select'); select.replaceChildren();
+    const blank = document.createElement('option'); blank.value = ''; blank.textContent = 'Use single grid'; select.append(blank);
+    for (const row of this.models) {
+      const option = document.createElement('option'); option.value = row.id;
+      option.textContent = `v${row.version} · ${row.source_label}`; select.append(option);
+    }
+    select.value = this.models.some(row => row.id === preferred) ? preferred : '';
+  }
+
+  private fillLayers(preferred: string) {
+    const select = get<HTMLSelectElement>('reference-select'); select.replaceChildren();
+    const blank = document.createElement('option'); blank.value = ''; blank.textContent = 'No reference layer'; select.append(blank);
+    for (const row of this.layers) {
+      const option = document.createElement('option'); option.value = row.id;
+      option.textContent = `${row.region.toUpperCase()} · ${row.source_label}`; select.append(option);
+    }
+    select.value = this.layers.some(row => row.id === preferred) ? preferred : '';
   }
 
   private fillGrids(preferred: string) {
@@ -156,11 +245,132 @@ export class GeoWorkspace {
     finally { this.busy(false); }
   }
 
+  private async createModel(event: Event) {
+    event.preventDefault();
+    const inv = this.activeInvestigation();
+    const form = event.currentTarget as HTMLFormElement;
+    const data = new FormData(form);
+    const regions = ['conus', 'alaska'].flatMap(region => {
+      const boundary = get<HTMLSelectElement>(`model-${region}-boundary`).value;
+      if (!boundary) return [];
+      const exclusionIds = Array.from(get<HTMLSelectElement>(`model-${region}-exclusion`).selectedOptions, option => option.value);
+      const weight = Number(get<HTMLInputElement>(`model-${region}-weight`).value);
+      return [{ region, boundary_id: boundary, exclusion_ids: exclusionIds, weight }];
+    });
+    if (regions.length === 1) regions[0].weight = 1;
+    try {
+      this.busy(true);
+      const result = await this.request<{ id: string }>(`/api/investigations/${inv}/models`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source_label: data.get('source_label'), justification: data.get('justification'),
+          resolution_m: Number(data.get('resolution_m')), outside_reserve: Number(data.get('outside_reserve')), regions }),
+      });
+      await this.refresh(inv, '', '', result.id);
+      this.message('Combined synthetic model saved. Switch regions to inspect each projected map.');
+    } catch (error) { this.message(error instanceof Error ? error.message : 'Model failed'); }
+    finally { this.busy(false); }
+  }
+
+  private async createReference(event: Event) {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    const data = new FormData(form);
+    const file = get<HTMLInputElement>('reference-file').files?.[0];
+    try {
+      this.busy(true);
+      let raw = String(data.get('geojson') || '').trim();
+      if (file) {
+        if (file.size > 60 * 1024) throw new Error('Reference GeoJSON exceeds 60 KiB');
+        raw = await file.text();
+      }
+      if (!raw || raw.length > 60 * 1024) throw new Error('Provide synthetic GeoJSON under 60 KiB');
+      const inv = this.activeInvestigation();
+      const result = await this.request<{ id: string }>(`/api/investigations/${inv}/reference-layers`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source_label: data.get('source_label'), region: data.get('region'), geojson: JSON.parse(raw) }),
+      });
+      form.reset(); await this.refresh(inv, '', '', '', result.id);
+      this.message('Offline reference layer saved. It appears over the matching region.');
+    } catch (error) { this.message(error instanceof Error ? error.message : 'Layer failed'); }
+    finally { this.busy(false); }
+  }
+
+  private async importGeopackage(event: Event) {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    const data = new FormData(form);
+    const file = get<HTMLInputElement>('geopackage-file').files?.[0];
+    if (!file) { this.message('Choose a synthetic GeoPackage file.'); return; }
+    if (file.size > 2 * 1024 * 1024) { this.message('GeoPackage exceeds 2 MiB.'); return; }
+    const inv = this.activeInvestigation();
+    try {
+      this.busy(true);
+      const result = await this.request<{ id: string }>(`/api/investigations/${inv}/geopackage`, {
+        method: 'POST', body: file,
+        headers: { 'Content-Type': 'application/geopackage+sqlite3',
+          'X-BME-Purpose': String(data.get('purpose') || ''), 'X-BME-Region': String(data.get('region') || ''),
+          'X-BME-Source-Label': encodeURIComponent(String(data.get('source_label') || '')), 'X-BME-Table': encodeURIComponent(String(data.get('table_name') || '')),
+          'X-BME-Justification': encodeURIComponent(String(data.get('justification') || '')),
+          'X-BME-Uncertainty-M': String(data.get('uncertainty_m') || '0') },
+      });
+      form.reset();
+      if (data.get('purpose') === 'boundary') await this.refresh(inv, result.id);
+      else await this.refresh(inv, '', '', '', result.id);
+      this.message('Synthetic GeoPackage geometry imported and source hash recorded.');
+    } catch (error) { this.message(error instanceof Error ? error.message : 'GeoPackage failed'); }
+    finally { this.busy(false); }
+  }
+
+  private startDrawing() {
+    if (!this.detail) { this.message('Select a grid or model region before drawing.'); return; }
+    this.drawing = [];
+    get<SVGSVGElement>('geo-map').classList.add('drawing');
+    get<HTMLElement>('geo-map-note').textContent = 'Click at least three vertices in the map, then Save drawing.';
+    this.draw();
+  }
+
+  private cancelDrawing() {
+    this.drawing = null;
+    get<SVGSVGElement>('geo-map').classList.remove('drawing');
+    this.draw();
+    this.message('Drawing canceled.');
+  }
+
+  private async finishDrawing() {
+    if (!this.drawing || this.drawing.length < 3 || !this.detail) {
+      this.message('Draw at least three vertices in a selected region.'); return;
+    }
+    const source = get<HTMLInputElement>('geo-draw-source').value.trim();
+    const justification = get<HTMLInputElement>('geo-draw-justification').value.trim();
+    if (!source || !justification) { this.message('Give the drawing a title and justification.'); return; }
+    const inv = this.activeInvestigation();
+    try {
+      this.busy(true);
+      const result = await this.request<{ id: string }>(`/api/investigations/${inv}/drawn-boundaries`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ region: this.detail.region, projected_points: this.drawing,
+          source_label: source, justification,
+          uncertainty_m: Number(get<HTMLInputElement>('geo-draw-uncertainty').value) }),
+      });
+      this.drawing = null; get<SVGSVGElement>('geo-map').classList.remove('drawing');
+      await this.refresh(inv, result.id);
+      this.message('Drawn boundary version saved. Use it as a primary or exclusion in a new model.');
+    } catch (error) { this.message(error instanceof Error ? error.message : 'Drawing failed'); }
+    finally { this.busy(false); }
+  }
+
   private async loadGrid() {
+    const modelId = get<HTMLSelectElement>('model-select').value;
+    if (modelId) {
+      await this.loadModel(modelId);
+      return;
+    }
+    get<HTMLElement>('geo-model-summary').textContent = 'No combined model selected.';
+    get<HTMLSelectElement>('model-region').replaceChildren();
     const gridId = get<HTMLSelectElement>('grid-select').value;
     const inv = this.activeInvestigation();
     if (!gridId || !inv) {
-      this.detail = null; this.cells = []; this.view = null; this.draw();
+      this.detail = null; this.reference = null; this.cells = []; this.view = null; this.draw();
       get<HTMLElement>('geo-map-note').textContent = this.boundaries.length ? 'Choose a boundary and create or select a grid.' : 'Add a synthetic boundary to begin.';
       return;
     }
@@ -170,6 +380,44 @@ export class GeoWorkspace {
     this.detail = detail;
     if (priorGrid !== gridId || !this.view) this.fit();
     else { this.draw(); this.scheduleCells(); }
+    await this.loadReference();
+  }
+
+  private async loadModel(modelId: string) {
+    const inv = this.activeInvestigation();
+    const summary = await this.request<ModelSummary>(`/api/investigations/${inv}/models/${modelId}`);
+    if (this.activeInvestigation() !== inv || get<HTMLSelectElement>('model-select').value !== modelId) return;
+    const select = get<HTMLSelectElement>('model-region');
+    const priorRegion = select.value;
+    select.replaceChildren();
+    for (const row of summary.regions) {
+      const option = document.createElement('option'); option.value = row.region;
+      option.textContent = `${row.region.toUpperCase()} · ${percent(row.probability)} total prior`; select.append(option);
+    }
+    select.value = summary.regions.some(row => row.region === priorRegion) ? priorRegion : summary.regions[0].region;
+    get<HTMLElement>('geo-model-summary').textContent = summary.regions.map(row =>
+      `${row.region.toUpperCase()}: ${percent(row.probability)} (${(row.eligible_area_m2 / 1_000_000).toPrecision(5)} km² eligible)`
+    ).join(' · ') + ` · Outside: ${percent(summary.outside_reserve)}`;
+    const region = select.value;
+    const previous = `${this.detail?.id}:${this.detail?.region}`;
+    const detail = await this.request<GridDetail>(`/api/investigations/${inv}/models/${modelId}/regions/${region}`);
+    if (this.activeInvestigation() !== inv || get<HTMLSelectElement>('model-select').value !== modelId || select.value !== region) return;
+    this.detail = detail;
+    if (previous !== `${modelId}:${region}` || !this.view) this.fit();
+    else { this.draw(); this.scheduleCells(); }
+    await this.loadReference();
+  }
+
+  private async loadReference() {
+    const id = get<HTMLSelectElement>('reference-select').value;
+    const row = this.layers.find(item => item.id === id);
+    if (!row || !this.detail || row.region !== this.detail.region) {
+      this.reference = null; this.draw(); return;
+    }
+    const inv = this.activeInvestigation();
+    const detail = await this.request<ReferenceDetail>(`/api/investigations/${inv}/reference-layers/${id}`);
+    if (this.activeInvestigation() !== inv || get<HTMLSelectElement>('reference-select').value !== id || this.detail?.region !== row.region) return;
+    this.reference = detail; this.draw();
   }
 
   private fit() {
@@ -209,10 +457,13 @@ export class GeoWorkspace {
     }
     const params = new URLSearchParams({ xmin: String(view[0]), ymin: String(view[1]), xmax: String(view[2]), ymax: String(view[3]) });
     try {
-      const cells = await this.request<Cell[]>(`/api/investigations/${this.activeInvestigation()}/grids/${detail.id}/cells?${params}`);
+      const base = get<HTMLSelectElement>('model-select').value
+        ? `/api/investigations/${this.activeInvestigation()}/models/${detail.id}/regions/${detail.region}`
+        : `/api/investigations/${this.activeInvestigation()}/grids/${detail.id}`;
+      const cells = await this.request<Cell[]>(`${base}/cells?${params}`);
       if (generation !== this.generation || this.detail?.id !== detail.id) return;
       this.cells = cells; this.draw();
-      get<HTMLElement>('geo-map-note').textContent = `${cells.length} visible cells · ${detail.crs} · ${(detail.outside_reserve * 100).toPrecision(3)}% outside reserve · uncalibrated initial prior`;
+      get<HTMLElement>('geo-map-note').textContent = `${cells.length} visible cells · ${detail.crs} · ${detail.region_probability === undefined ? '' : `${percent(detail.region_probability)} region mass · `}${percent(detail.outside_reserve)} outside reserve · uncalibrated initial prior`;
     } catch (error) {
       if (generation === this.generation) get<HTMLElement>('geo-map-note').textContent = error instanceof Error ? error.message : 'Map request failed';
     }
@@ -228,13 +479,17 @@ export class GeoWorkspace {
     boundary.setAttribute('fill', '#dbece5'); boundary.setAttribute('fill-rule', 'evenodd');
     boundary.setAttribute('stroke', '#205a4c'); boundary.setAttribute('stroke-width', String((xmax - xmin) / 700));
     svg.append(boundary);
+    if (this.reference && this.reference.region === this.detail.region) {
+      const reference = document.createElementNS(svgNS, 'path'); reference.classList.add('geo-reference');
+      reference.setAttribute('d', pathFor(this.reference.projected_geometry)); svg.append(reference);
+    }
     const labelCells = this.cells.length <= 64 && (xmax - xmin) / this.detail.resolution_m < 12;
     for (const cell of this.cells) {
       const path = document.createElementNS(svgNS, 'path'); path.classList.add('geo-cell');
       path.setAttribute('d', pathFor(cell.projected_geometry)); path.setAttribute('fill-rule', 'evenodd');
       path.setAttribute('fill', '#277ab1'); path.setAttribute('fill-opacity', '0.38');
       path.setAttribute('stroke', '#245a74'); path.setAttribute('stroke-width', String((xmax - xmin) / 1200));
-      path.addEventListener('click', () => { if (!this.dragMoved) this.inspect(cell); });
+      path.addEventListener('click', () => { if (!this.dragMoved && !this.drawing) this.inspect(cell); });
       svg.append(path);
       if (labelCells) {
         const label = document.createElementNS(svgNS, 'text');
@@ -245,6 +500,11 @@ export class GeoWorkspace {
         label.setAttribute('pointer-events', 'none'); label.textContent = percent(cell.prior_probability);
         svg.append(label);
       }
+    }
+    if (this.drawing && this.drawing.length) {
+      const preview = document.createElementNS(svgNS, 'path'); preview.classList.add('geo-draw-preview');
+      preview.setAttribute('d', this.drawing.map(([x, y], index) => `${index ? 'L' : 'M'}${x},${-y}`).join(' ') + (this.drawing.length > 2 ? ' Z' : ''));
+      svg.append(preview);
     }
   }
 

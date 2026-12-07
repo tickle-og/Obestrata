@@ -39,11 +39,11 @@
     </aside>
     <section id="workspace" hidden>
       <section id="geography-workspace" class="geography-workspace" hidden>
-        <div class="geo-heading"><h2>Geographic workspace</h2><p>Synthetic boundaries only · local geometry · no external map tiles. Initial colors show an uncalibrated area-weighted prior, not a search result.</p></div>
+        <div class="geo-heading"><h2>Geographic workspace</h2><p>Synthetic boundaries and reference layers only · local geometry · no external map tiles. Initial colors show an uncalibrated area-weighted prior.</p></div>
         <div class="geo-layout">
           <div class="geo-controls">
             <h3>Boundary</h3>
-            <p>Use one WGS84 GeoJSON Polygon, MultiPolygon, or Feature. CONUS and Alaska need separate boundaries in this first slice.</p>
+            <p>Use a WGS84 GeoJSON Polygon, MultiPolygon, or Feature. Create separate CONUS and Alaska boundaries, then combine them in a model.</p>
             <form id="boundary-form">
               <label>Source or title<input name="source_label" required maxlength="300" placeholder="Invented test boundary"></label>
               <label>Justification<textarea name="justification" required maxlength="2000" placeholder="Why this synthetic area is modeled"></textarea></label>
@@ -60,9 +60,54 @@
               <button>Create initial-prior grid</button>
             </form>
             <label>Grid<select id="grid-select"><option value="">Choose a grid</option></select></label>
+            <details><summary>Combined regional model</summary>
+              <p>Select one primary boundary per region. Exclusions subtract area; a new model is an immutable alternative. Weights must total 1 across selected regions.</p>
+              <form id="model-form">
+                <label>Model title<input name="source_label" required maxlength="300" placeholder="Invented two-region prior"></label>
+                <label>Model justification<textarea name="justification" required maxlength="2000"></textarea></label>
+                <label>CONUS primary<select id="model-conus-boundary"><option value="">None</option></select></label>
+                <label>CONUS exclusions (optional; Ctrl-click to select several)<select id="model-conus-exclusion" multiple size="4"></select></label>
+                <label>CONUS weight within eligible area<input id="model-conus-weight" type="number" min="0" max="1" step="any" value="0.5"></label>
+                <label>Alaska primary<select id="model-alaska-boundary"><option value="">None</option></select></label>
+                <label>Alaska exclusions (optional; Ctrl-click to select several)<select id="model-alaska-exclusion" multiple size="4"></select></label>
+                <label>Alaska weight within eligible area<input id="model-alaska-weight" type="number" min="0" max="1" step="any" value="0.5"></label>
+                <label>Cell side length<select name="resolution_m"><option value="10000">10 km</option><option value="1000">1 km</option><option value="25000">25 km</option><option value="50000">50 km</option><option value="250">250 m</option><option value="100">100 m</option><option value="20">20 m</option></select></label>
+                <label>Outside-region reserve<input name="outside_reserve" type="number" min="0" max="0.99" step="any" value="0.10" required></label>
+                <button>Create combined model</button>
+              </form>
+            </details>
+            <label>Combined model<select id="model-select"><option value="">Use single grid</option></select></label>
+            <label>Model region<select id="model-region"><option value="">Choose a region</option></select></label>
+            <p id="geo-model-summary">No combined model selected.</p>
+            <details><summary>Offline reference layer</summary>
+              <p>Import an invented local GeoJSON line or polygon layer for context. It is shown only over the matching region.</p>
+              <form id="reference-form">
+                <label>Layer title<input name="source_label" required maxlength="300"></label>
+                <label>Region<select name="region"><option value="conus">CONUS</option><option value="alaska">Alaska</option></select></label>
+                <label>Local GeoJSON file<input id="reference-file" type="file" accept=".geojson,.json,application/geo+json"></label>
+                <label>Or paste GeoJSON<textarea name="geojson" rows="3"></textarea></label>
+                <button>Add offline layer</button>
+              </form>
+            </details>
+            <label>Offline layer<select id="reference-select"><option value="">No reference layer</option></select></label>
+            <details><summary>Import a synthetic GeoPackage</summary>
+              <p>One 2D feature table, up to 100 features and 2 MiB. The extracted geometry and source hash are saved locally.</p>
+              <form id="geopackage-form">
+                <label>Local .gpkg file<input id="geopackage-file" type="file" accept=".gpkg,application/geopackage+sqlite3" required></label>
+                <label>Source title<input name="source_label" required maxlength="300"></label>
+                <label>Feature table (optional if one table)<input name="table_name" maxlength="100"></label>
+                <label>Purpose<select name="purpose"><option value="boundary">Boundary</option><option value="reference">Offline reference layer</option></select></label>
+                <label>Region<select name="region"><option value="conus">CONUS</option><option value="alaska">Alaska</option></select></label>
+                <label>Justification<input name="justification" required maxlength="2000" value="Invented local GeoPackage import"></label>
+                <label>Positional uncertainty (m)<input name="uncertainty_m" type="number" min="0" max="1000000" step="any" value="0"></label>
+                <button>Import GeoPackage</button>
+              </form>
+            </details>
           </div>
           <div class="geo-map-panel">
             <div class="geo-toolbar"><button id="geo-zoom-in" type="button">Zoom in</button><button id="geo-zoom-out" type="button">Zoom out</button><button id="geo-fit" type="button">Fit boundary</button></div>
+            <div class="geo-toolbar"><button id="geo-draw-start" type="button">Draw boundary</button><button id="geo-draw-finish" type="button">Save drawing</button><button id="geo-draw-cancel" type="button">Cancel drawing</button></div>
+            <div class="geo-draw-fields"><label>Drawing title<input id="geo-draw-source" maxlength="300" placeholder="Invented drawn boundary"></label><label>Why this shape?<input id="geo-draw-justification" maxlength="2000" placeholder="Synthetic drawn area"></label><label>Uncertainty (m)<input id="geo-draw-uncertainty" type="number" min="0" max="1000000" value="100"></label></div>
             <svg id="geo-map" role="img" aria-label="Offline projected boundary and cell map" viewBox="0 0 100 100"></svg>
             <p id="geo-map-note" role="status">Add a synthetic boundary to begin.</p>
           </div>

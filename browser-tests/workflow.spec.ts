@@ -194,5 +194,44 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#geo-map .geo-cell').first().click();
   await expect(page.locator('#geo-cell-info')).toContainText('Initial prior:');
   await expect(page.locator('#geo-cell-info')).toContainText('Eligible area in boundary:');
+
+  const alaskaBoundary = { type: 'Polygon', coordinates: [[
+    [-151.05, 60.00], [-151.00, 60.00], [-151.00, 60.04],
+    [-151.05, 60.04], [-151.05, 60.00],
+  ]] };
+  await page.locator('#boundary-form input[name="source_label"]').fill('Invented Alaska fixture');
+  await page.locator('#boundary-form textarea[name="justification"]').fill('Synthetic second region');
+  await page.locator('#boundary-form select[name="region"]').selectOption('alaska');
+  await page.locator('#boundary-form textarea[name="geojson"]').fill(JSON.stringify(alaskaBoundary));
+  await page.locator('#boundary-form button').click();
+  await expect(page.locator('#boundary-select')).toContainText('Invented Alaska fixture');
+  await page.getByText('Combined regional model', { exact: true }).click();
+  await page.locator('#model-form input[name="source_label"]').fill('Invented two-region model');
+  await page.locator('#model-form textarea[name="justification"]').fill('Synthetic combined prior');
+  await page.locator('#model-conus-boundary').selectOption({ label: 'v1 · Invented boundary fixture' });
+  await page.locator('#model-alaska-boundary').selectOption({ label: 'v2 · Invented Alaska fixture' });
+  await page.locator('#model-form button').click();
+  await expect(page.locator('#model-select')).toContainText('Invented two-region model');
+  await expect(page.locator('#geo-model-summary')).toContainText('CONUS:');
+  await expect(page.locator('#geo-model-summary')).toContainText('ALASKA:');
+  await page.locator('#model-region').selectOption('alaska');
+  await expect(page.locator('#geo-map-note')).toContainText('EPSG:3338');
+  await page.locator('summary').filter({ hasText: 'Offline reference layer' }).click();
+  await page.locator('#reference-form input[name="source_label"]').fill('Invented Alaska line');
+  await page.locator('#reference-form select[name="region"]').selectOption('alaska');
+  await page.locator('#reference-form textarea[name="geojson"]').fill(JSON.stringify({ type: 'LineString', coordinates: [[-151.04, 60.01], [-151.01, 60.03]] }));
+  await page.locator('#reference-form button').click();
+  await expect(page.locator('#reference-select')).toContainText('Invented Alaska line');
+  await expect(page.locator('#geo-map .geo-reference')).toBeVisible();
+  await page.locator('#geo-draw-source').fill('Invented drawn area');
+  await page.locator('#geo-draw-justification').fill('Synthetic browser drawing');
+  await page.locator('#geo-draw-start').click();
+  const box = await page.locator('#geo-map').boundingBox();
+  if (!box) throw new Error('Map not visible');
+  await page.mouse.click(box.x + box.width / 2 - 18, box.y + box.height / 2 - 18);
+  await page.mouse.click(box.x + box.width / 2 + 18, box.y + box.height / 2 - 18);
+  await page.mouse.click(box.x + box.width / 2 + 18, box.y + box.height / 2 + 18);
+  await page.locator('#geo-draw-finish').click();
+  await expect(page.locator('#boundary-select')).toContainText('Invented drawn area');
   expect(remoteRequests).toEqual([]);
 });
