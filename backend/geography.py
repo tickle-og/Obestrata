@@ -242,6 +242,37 @@ def validate_reference_layer(raw, region):
     return json.dumps(mapping(collection), separators=(",", ":")), mapping(local)
 
 
+def validate_annotation(raw, region, proposed_effect):
+    """Validate a single bounded WGS84 map note without changing any model."""
+    if region not in REGIONS or not isinstance(raw, dict) or "crs" in raw:
+        raise GeoError("Map note needs WGS84 GeoJSON in a supported region")
+    if raw.get("type") == "Feature":
+        raw = raw.get("geometry")
+    if not isinstance(raw, dict) or raw.get("type") not in {
+        "Point", "LineString", "MultiLineString", "Polygon", "MultiPolygon"
+    } or "crs" in raw:
+        raise GeoError("Map note must be a point, line, or area")
+    if proposed_effect == "exclude" and raw["type"] not in {"Polygon", "MultiPolygon"}:
+        raise GeoError("Only an area can be proposed for exclusion")
+    if raw["type"] in {"Polygon", "MultiPolygon"}:
+        normalized, _, _ = validate_boundary(raw, region)
+        return normalized
+    try:
+        geometry = shape(raw)
+    except (TypeError, ValueError, KeyError, IndexError, GEOSException) as exc:
+        raise GeoError("Invalid map note geometry") from exc
+    if (geometry.is_empty or not geometry.is_valid or shapely.has_z(geometry)
+            or shapely.get_num_coordinates(geometry) > MAX_VERTICES):
+        raise GeoError("Map note geometry is invalid or too large")
+    xmin, ymin, xmax, ymax = geometry.bounds
+    bounds = REGIONS[region]["bounds"]
+    if not (all(math.isfinite(value) for value in (xmin, ymin, xmax, ymax)) and
+            bounds[0] <= xmin <= xmax <= bounds[2] and bounds[1] <= ymin <= ymax <= bounds[3]):
+        raise GeoError("Map note is outside the selected region")
+    reproject(geometry, "EPSG:4326", REGIONS[region]["crs"])
+    return json.dumps(mapping(geometry), separators=(",", ":"))
+
+
 def grid_metadata(grid, boundary):
     if grid["engine_version"] != ENGINE_VERSION:
         raise GeoError("Geographic engine version changed; review this grid before analysis", 409)

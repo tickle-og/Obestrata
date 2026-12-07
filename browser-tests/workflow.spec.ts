@@ -92,6 +92,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#investigation-form button').click();
   await page.locator('#investigation-select').selectOption({ label: 'Synthetic browser case' });
   const investigation = await page.locator('#investigation-select').inputValue();
+  await page.getByRole('button', { name: 'Sources & files' }).click();
 
   await page.locator('#source-form input[name="title"]').fill('Invented source');
   await page.locator('#source-form input[name="acquisition_method"]').fill('Created for browser test');
@@ -102,6 +103,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#asset-form input[type="file"]').setInputFiles({ name: 'fixture.txt', mimeType: 'text/plain', buffer: Buffer.from('Synthetic browser evidence') });
   await page.locator('#asset-form button').click();
   await expect(page.locator('#assets-list')).toContainText('fixture.txt');
+  await page.getByRole('button', { name: 'Evidence & ideas' }).click();
 
   await page.locator('#evidence-form input[name="title"]').fill('Synthetic observation');
   await page.locator('#evidence-source').selectOption({ label: 'Invented source' });
@@ -118,8 +120,10 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#link-hypothesis').selectOption({ label: 'Invented hypothesis' });
   await page.locator('#link-form button').click();
   await expect(page.locator('#links-list')).toContainText('supports');
+  await page.getByRole('button', { name: 'Sources & files' }).click();
   await page.locator('#assets-list button').click();
-  await expect(page.locator('#message')).toContainText('Original checksum matches');
+  await page.getByRole('button', { name: 'Review & history' }).click();
+  await expect(page.locator('#message')).toContainText('Saved file matches');
   await expect(page.locator('#audit-list')).toContainText('asset_imported');
 
   await partialUpload(investigation, source);
@@ -128,6 +132,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#access-code').fill(accessCode);
   await page.getByRole('button', { name: 'Open workspace' }).click();
   await page.locator('#investigation-select').selectOption({ label: 'Synthetic browser case' });
+  await page.getByRole('button', { name: 'Review & history' }).click();
   await expect(page.locator('#imports-list')).toContainText('partial.txt');
   await page.locator('#review-import').selectOption({ label: 'partial.txt' });
   await page.locator('#review-form textarea[name="note"]').fill('Synthetic review: re-import later');
@@ -135,11 +140,13 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await expect(page.locator('#imports-list')).toContainText('Synthetic review: re-import later');
   await expect(page.locator('#audit-list')).toContainText('import_reviewed');
 
+  await page.getByRole('button', { name: 'Sources & files' }).click();
   await page.locator('#sources-list .record').getByRole('button', { name: 'Edit' }).click();
   await page.locator('#edit-dialog input[name="title"]').fill('Invented source revised');
   await page.locator('#edit-form').getByRole('button', { name: 'Save changes' }).click();
   await expect(page.locator('#sources-list')).toContainText('Invented source revised');
 
+  await page.getByRole('button', { name: 'Evidence & ideas' }).click();
   await page.locator('#evidence-list .record').getByRole('button', { name: 'Edit' }).click();
   await page.locator('#edit-dialog input[name="title"]').fill('Revised observation');
   await page.locator('#edit-form').getByRole('button', { name: 'Save changes' }).click();
@@ -153,7 +160,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#links-list .record').getByRole('button', { name: 'Edit' }).click();
   await page.locator('#edit-dialog select[name="relation"]').selectOption('contradicts');
   await page.locator('#edit-form').getByRole('button', { name: 'Save changes' }).click();
-  await expect(page.locator('#links-list')).toContainText('contradicts');
+  await expect(page.locator('#links-list')).toContainText('challenges');
 
   page.once('dialog', dialog => dialog.accept());
   await page.locator('#links-list .record').getByRole('button', { name: 'Remove link' }).click();
@@ -165,6 +172,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#hypotheses-list .record').getByRole('button', { name: 'Delete' }).click();
   await expect(page.locator('#hypotheses-list')).toContainText('None yet.');
   await expect(page.locator('#sources-list .record').getByRole('button', { name: 'Delete' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Review & history' }).click();
   await expect(page.locator('#history-list')).toContainText('evidence_deleted');
 
   await page.getByRole('button', { name: 'Edit details' }).click();
@@ -179,6 +187,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await expect(page.locator('#workspace')).toBeVisible();
   await expect(page.locator('#history-list')).toContainText('investigation_archived');
 
+  await page.getByRole('button', { name: 'Map & areas' }).click();
   const syntheticBoundary = { type: 'Polygon', coordinates: [[
     [-105.05, 39.70], [-105.00, 39.70], [-105.00, 39.74],
     [-105.05, 39.74], [-105.05, 39.70],
@@ -189,11 +198,11 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#boundary-form button').click();
   await expect(page.locator('#boundary-select')).toContainText('Invented boundary fixture');
   await page.locator('#grid-form button').click();
-  await expect(page.locator('#geo-map-note')).toContainText('visible cells');
+  await expect(page.locator('#geo-map-note')).toContainText('visible squares');
   await expect(page.locator('#geo-map .geo-cell').first()).toBeVisible();
   await page.locator('#geo-map .geo-cell').first().click();
-  await expect(page.locator('#geo-cell-info')).toContainText('Initial prior:');
-  await expect(page.locator('#geo-cell-info')).toContainText('Eligible area in boundary:');
+  await expect(page.locator('#geo-cell-info')).toContainText('Initial area share:');
+  await expect(page.locator('#geo-cell-info')).toContainText('Part inside the area:');
 
   const alaskaBoundary = { type: 'Polygon', coordinates: [[
     [-151.05, 60.00], [-151.00, 60.00], [-151.00, 60.04],
@@ -205,18 +214,18 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#boundary-form textarea[name="geojson"]').fill(JSON.stringify(alaskaBoundary));
   await page.locator('#boundary-form button').click();
   await expect(page.locator('#boundary-select')).toContainText('Invented Alaska fixture');
-  await page.getByText('Combined regional model', { exact: true }).click();
+  await page.getByText('Combine areas into a new map model', { exact: true }).click();
   await page.locator('#model-form input[name="source_label"]').fill('Invented two-region model');
   await page.locator('#model-form textarea[name="justification"]').fill('Synthetic combined prior');
-  await page.locator('#model-conus-boundary').selectOption({ label: 'v1 · Invented boundary fixture' });
-  await page.locator('#model-alaska-boundary').selectOption({ label: 'v2 · Invented Alaska fixture' });
+  await page.locator('#model-conus-boundary').selectOption({ label: 'Version 1 · Invented boundary fixture' });
+  await page.locator('#model-alaska-boundary').selectOption({ label: 'Version 2 · Invented Alaska fixture' });
   await page.locator('#model-form button').click();
   await expect(page.locator('#model-select')).toContainText('Invented two-region model');
-  await expect(page.locator('#geo-model-summary')).toContainText('CONUS:');
-  await expect(page.locator('#geo-model-summary')).toContainText('ALASKA:');
+  await expect(page.locator('#geo-model-summary')).toContainText('Lower 48 states:');
+  await expect(page.locator('#geo-model-summary')).toContainText('Alaska:');
   await page.locator('#model-region').selectOption('alaska');
-  await expect(page.locator('#geo-map-note')).toContainText('EPSG:3338');
-  await page.locator('summary').filter({ hasText: 'Offline reference layer' }).click();
+  await expect(page.locator('#geo-map-note')).toContainText('Alaska');
+  await page.locator('summary').filter({ hasText: 'Add a background line or area' }).click();
   await page.locator('#reference-form input[name="source_label"]').fill('Invented Alaska line');
   await page.locator('#reference-form select[name="region"]').selectOption('alaska');
   await page.locator('#reference-form textarea[name="geojson"]').fill(JSON.stringify({ type: 'LineString', coordinates: [[-151.04, 60.01], [-151.01, 60.03]] }));
@@ -233,5 +242,21 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.mouse.click(box.x + box.width / 2 + 18, box.y + box.height / 2 + 18);
   await page.locator('#geo-draw-finish').click();
   await expect(page.locator('#boundary-select')).toContainText('Invented drawn area');
+  await page.locator('#annotation-form input[name="title"]').fill('Invented mapped claim');
+  await page.locator('#annotation-form textarea[name="note"]').fill('A synthetic area to review');
+  await page.locator('#annotation-form select[name="proposed_effect"]').selectOption('exclude');
+  await page.locator('#annotation-source').selectOption({ label: 'Invented source revised' });
+  await page.locator('#annotation-form textarea[name="geojson"]').fill(JSON.stringify({ type: 'Polygon', coordinates: [[
+    [-105.04, 39.71], [-105.03, 39.71], [-105.03, 39.72], [-105.04, 39.72], [-105.04, 39.71],
+  ]] }));
+  await page.locator('#annotation-form button#save-annotation').click();
+  await expect(page.locator('#annotations-list')).toContainText('Waiting for review');
+  await page.locator('#annotations-list .annotation-review textarea').fill('Accepted synthetic example');
+  await page.locator('#annotations-list .annotation-review button').click();
+  await expect(page.locator('#annotations-list')).toContainText('Accepted');
+  await page.locator('#annotations-list').getByRole('button', { name: 'Offer as model exclusion' }).click();
+  await expect(page.locator('#model-conus-exclusion')).toContainText('Invented mapped claim');
+  await page.locator('#annotations-list').getByRole('button', { name: 'Show on map' }).click();
+  await expect(page.locator('#geo-map .geo-annotation')).toBeVisible();
   expect(remoteRequests).toEqual([]);
 });

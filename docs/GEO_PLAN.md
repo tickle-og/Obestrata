@@ -17,7 +17,15 @@ The first geographic step extends the same investigation ID and audit system. It
 | G4: GIS and imagery | Local dataset registry, reproducible spatial query jobs, georeferencing and windowed imagery processing | Source/version/provenance checks, bounded resource tests, offline operation |
 | G5: orchestration | Persistent bounded job queue, permissions and zero-default external budget, proposals requiring review | Restart recovery, pause/resume, no unauthorized network or cost |
 
-G1a and G1b are implemented and verified with synthetic fixtures; see [project status](PROJECT_STATUS.md) and [performance](PERFORMANCE.md). G2, geographic evidence and reviewed annotations, is next. The real-data gate remains a separate prerequisite for any confidential research.
+G1a, G1b, and G2 are implemented with synthetic fixtures; see [project status](PROJECT_STATUS.md) and [performance](PERFORMANCE.md). G3, statistical modeling, is next. The real-data gate remains a separate prerequisite for any confidential research.
+
+## G2 implementation
+
+A map note has a stable ID and append-only revisions. Each revision records a bounded WGS84 point, line, or polygon; region; source; optional evidence and hypothesis links; a note about possible dependence on other sources or notes; observation, claim, contradiction, or unknown type; and a proposed effect. Evidence must belong to the selected source and investigation. The current revision alone is presented for review. Revising it resets the visible state to unreviewed without erasing prior decisions. Reviews are append-only accept, reject, or withdraw decisions with a required note, and audit entries record each action.
+
+Unknown or conflicting information cannot propose an exclusion. An exclusion proposal must be a polygon and must be accepted before it can be promoted to a selectable boundary version. Promotion only makes the shape available: it does not change an existing grid or model. A user must explicitly select it when creating a new immutable model version. Withdrawal prevents that promoted boundary from being selected for another new model; historical models preserve their original inputs and can be inspected. Source and evidence deletion is blocked while map-note revisions still refer to them. This separates missing information, contradictory information, and deliberate exclusions.
+
+This is a human decision workflow, not a calibrated spatial likelihood model. It does not infer reliability, independence, correlation, or containment probability from map notes. Existing manually created boundaries remain explicit user assumptions; the review gate applies to map-note proposals. The local access code identifies no individual reviewer, so separate reviewer identity and roles remain future work.
 
 ## G1b implementation
 

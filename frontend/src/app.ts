@@ -7,10 +7,12 @@ type Asset = RecordRow & { original_filename: string; mime_type: string; sha256:
 type Evidence = RecordRow & { title: string; classification: string; kind: string; provenance_note: string; source_id: string; asset_id: string };
 type Hypothesis = RecordRow & { statement: string; test_criteria: string };
 type Link = RecordRow & { evidence_id: string; hypothesis_id: string; relation: string };
+type Annotation = RecordRow & { annotation_id: string; version: number; region: string; title: string; note: string; correlation_note: string; kind: string; proposed_effect: string; source_id: string; evidence_id: string | null; hypothesis_id: string | null; review_state: string };
+type AnnotationDetail = { latest: Annotation & { geometry_json: string }; review_state: string; projected_geometry: { type: string; coordinates?: unknown }; revisions: Annotation[]; reviews: { decision: string; note: string; created_at: number }[] };
 type ImportRow = RecordRow & { original_filename: string; size: number; sha256: string | null; latest_review: { decision: string; note: string } | null };
 type AuditRow = RecordRow & { action: string; entity_type: string; entity_id: string; created_at: number };
 type HistoryRow = RecordRow & { action: string; entity_type: string; entity_id: string; before_json: string | null; after_json: string | null; created_at: number };
-type EditField = { name: string; label: string; element?: 'textarea' | 'select'; max?: number; optional?: boolean; options?: string[] };
+type EditField = { name: string; label: string; element?: 'textarea' | 'select'; max?: number; optional?: boolean; options?: { value: string; label: string }[] };
 let token = '';
 const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const message = el<HTMLElement>('message');
@@ -21,6 +23,7 @@ let assets: Asset[] = [];
 let evidence: Evidence[] = [];
 let hypotheses: Hypothesis[] = [];
 let links: Link[] = [];
+let annotations: Annotation[] = [];
 let imports: ImportRow[] = [];
 let audit: AuditRow[] = [];
 let auditPage = 0;
@@ -71,8 +74,8 @@ function openEdit(title: string, path: string, row: RecordRow, fields: EditField
     if (field.element === 'textarea') input = document.createElement('textarea');
     else if (field.element === 'select') {
       const select = document.createElement('select');
-      for (const value of field.options || []) {
-        const option = document.createElement('option'); option.value = value; option.textContent = value; select.append(option);
+      for (const choice of field.options || []) {
+        const option = document.createElement('option'); option.value = choice.value; option.textContent = choice.label; select.append(option);
       }
       input = select;
     } else input = document.createElement('input');
@@ -92,7 +95,7 @@ function recordList(id: string, rows: RecordRow[], describe: (row: RecordRow) =>
     addText(item, details[0], 'strong');
     for (const detail of details.slice(1)) addText(item, detail, 'small');
     const controls = document.createElement('div'); controls.className = 'actions';
-    const noun = ({ sources: 'source', evidence: 'evidence', hypotheses: 'hypothesis', links: 'relationship' } as Record<string, string>)[kind] || 'record';
+    const noun = ({ sources: 'source', evidence: 'evidence entry', hypotheses: 'idea', links: 'connection' } as Record<string, string>)[kind] || 'record';
     action(controls, 'Edit', () => openEdit(`Edit ${noun}`, `${base()}/${kind}/${row.id}`, row, fields), true);
     if (canDelete(row)) action(controls, kind === 'links' ? 'Remove link' : 'Delete', () => removeRecord(kind, row), true);
     else addText(item, 'Deletion is blocked while another record or original file refers to this entry.', 'small');
@@ -100,7 +103,7 @@ function recordList(id: string, rows: RecordRow[], describe: (row: RecordRow) =>
   }
 }
 async function removeRecord(kind: string, row: RecordRow) {
-  const noun = { sources: 'source', evidence: 'evidence', hypotheses: 'hypothesis', links: 'relationship' }[kind] || 'record';
+  const noun = { sources: 'source', evidence: 'evidence entry', hypotheses: 'idea', links: 'connection' }[kind] || 'record';
   if (!window.confirm(`Delete this ${noun}? Its current row will be removed; the audit and change history will remain.`)) return;
   try {
     setBusy(true);
@@ -136,24 +139,109 @@ async function refreshInvestigations() {
   await refreshWorkspace();
 }
 const sourceFields: EditField[] = [
-  { name: 'title', label: 'Title', max: 300 }, { name: 'creator', label: 'Creator', max: 300, optional: true },
-  { name: 'locator', label: 'Locator or URL', max: 1000, optional: true },
-  { name: 'acquisition_method', label: 'Acquisition method', max: 500 },
+  { name: 'title', label: 'Source name', max: 300 }, { name: 'creator', label: 'Who made it?', max: 300, optional: true },
+  { name: 'locator', label: 'Where can it be found?', max: 1000, optional: true },
+  { name: 'acquisition_method', label: 'How did you get it?', max: 500 },
 ];
+const namedChoices = (pairs: [string, string][]) => pairs.map(([value, label]) => ({ value, label }));
+const kindNames: Record<string, string> = { unknown: 'Not known yet', fact: 'Checked fact', observation: 'What was observed', inference: 'Reasoned conclusion', speculation: 'Possible explanation', contradiction: 'Conflicting information', disproven: 'Shown to be false' };
+const classNames: Record<string, string> = { synthetic: 'Invented example', public: 'Public', internal: 'Internal', confidential: 'Confidential', restricted: 'Restricted' };
 const evidenceFields: EditField[] = [
-  { name: 'title', label: 'Title', max: 300 },
-  { name: 'classification', label: 'Classification', element: 'select', options: ['synthetic', 'public', 'internal', 'confidential', 'restricted'] },
-  { name: 'kind', label: 'Evidence kind', element: 'select', options: ['unknown', 'fact', 'observation', 'inference', 'speculation', 'contradiction', 'disproven'] },
-  { name: 'provenance_note', label: 'Provenance note', element: 'textarea', max: 2000 },
+  { name: 'title', label: 'Entry name', max: 300 },
+  { name: 'classification', label: 'Who can handle it?', element: 'select', options: namedChoices(Object.entries(classNames)) },
+  { name: 'kind', label: 'What is known?', element: 'select', options: namedChoices(Object.entries(kindNames)) },
+  { name: 'provenance_note', label: 'How is this tied to the original?', element: 'textarea', max: 2000 },
 ];
 const hypothesisFields: EditField[] = [
-  { name: 'statement', label: 'Statement', element: 'textarea', max: 2000 },
-  { name: 'test_criteria', label: 'Test criteria', element: 'textarea', max: 2000 },
+  { name: 'statement', label: 'What is the idea?', element: 'textarea', max: 2000 },
+  { name: 'test_criteria', label: 'How would you check it?', element: 'textarea', max: 2000 },
 ];
-const linkFields: EditField[] = [{ name: 'relation', label: 'Relationship', element: 'select', options: ['supports', 'contradicts'] }];
+const linkFields: EditField[] = [{ name: 'relation', label: 'How does it relate?', element: 'select', options: namedChoices([['supports', 'Supports the idea'], ['contradicts', 'Challenges the idea']]) }];
 function updateEvidenceAssets() {
   const sourceId = el<HTMLSelectElement>('evidence-source').value;
   choices('evidence-asset', assets.filter(row => row.source_id === sourceId), row => String(row.original_filename));
+}
+function selectView(name: string) {
+  document.querySelectorAll<HTMLElement>('.workspace-view').forEach(view => { view.hidden = view.id !== `view-${name}`; });
+  document.querySelectorAll<HTMLButtonElement>('.workspace-nav button').forEach(button => {
+    if (button.dataset.view === name) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+}
+document.querySelectorAll<HTMLButtonElement>('.workspace-nav button').forEach(button => button.addEventListener('click', () => selectView(button.dataset.view || 'overview')));
+
+function updateAnnotationEvidence() {
+  const sourceId = el<HTMLSelectElement>('annotation-source').value;
+  choices('annotation-evidence', evidence.filter(row => row.source_id === sourceId), row => String(row.title));
+}
+function updateAnnotationEffect() {
+  const kind = el<HTMLSelectElement>('annotation-form').querySelector<HTMLSelectElement>('[name="kind"]')!;
+  const effect = el<HTMLSelectElement>('annotation-form').querySelector<HTMLSelectElement>('[name="proposed_effect"]')!;
+  const excluded = effect.querySelector<HTMLOptionElement>('[value="exclude"]')!;
+  excluded.disabled = kind.value === 'unknown' || kind.value === 'contradiction';
+  if (excluded.disabled) effect.value = 'none';
+}
+function renderAnnotations() {
+  const target = el<HTMLElement>('annotations-list'); target.replaceChildren();
+  if (!annotations.length) { addText(target, 'No map notes yet. Add a source first, then describe an invented place.', 'small'); return; }
+  for (const row of annotations) {
+    const item = document.createElement('div'); item.className = 'record annotation-record';
+    addText(item, row.title, 'strong');
+    const region = row.region === 'conus' ? 'Lower 48 states' : 'Alaska';
+    const reviewName = { unreviewed: 'Waiting for review', accept: 'Accepted', reject: 'Rejected', withdraw: 'Approval withdrawn' }[row.review_state] || row.review_state;
+    addText(item, `${region} · Version ${row.version} · ${row.kind === 'claim' ? 'Claim to check' : row.kind === 'unknown' ? 'Missing information' : row.kind === 'contradiction' ? 'Conflicting information' : 'Observed'} · ${reviewName}`, 'small');
+    addText(item, row.note, 'p');
+    if (row.correlation_note) addText(item, `Possible overlap: ${row.correlation_note}`, 'small');
+    addText(item, `Source: ${sources.find(source => source.id === row.source_id)?.title || 'Unknown'}${row.evidence_id ? ' · Linked to evidence' : ''}${row.hypothesis_id ? ' · Linked to an idea' : ''}`, 'small');
+    if (row.proposed_effect === 'exclude') addText(item, 'Proposes leaving this area out of a future model. It has no effect until reviewed and selected in a new model.', 'small');
+    const controls = document.createElement('div'); controls.className = 'actions';
+    action(controls, 'Show on map', async () => {
+      try {
+        const detail = await request<AnnotationDetail>(`${base()}/annotations/${row.annotation_id}`);
+        selectView('map'); geography.showAnnotation({ region: detail.latest.region, title: detail.latest.title, projected_geometry: detail.projected_geometry, review_state: detail.review_state });
+      } catch (error) { showError(error); }
+    }, true);
+    action(controls, 'Make new version', async () => {
+      try {
+        const detail = await request<AnnotationDetail>(`${base()}/annotations/${row.annotation_id}`);
+        const form = el<HTMLFormElement>('annotation-form');
+        for (const [key, value] of Object.entries({ annotation_id: row.annotation_id, title: row.title, note: row.note, correlation_note: row.correlation_note, region: row.region, kind: row.kind, proposed_effect: row.proposed_effect, source_id: row.source_id, evidence_id: row.evidence_id || '', hypothesis_id: row.hypothesis_id || '', geojson: JSON.stringify(JSON.parse(detail.latest.geometry_json)) })) {
+          const control = form.elements.namedItem(key) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null;
+          if (control) control.value = String(value);
+        }
+        updateAnnotationEvidence(); (form.elements.namedItem('evidence_id') as HTMLSelectElement).value = row.evidence_id || '';
+        updateAnnotationEffect(); el<HTMLElement>('save-annotation').textContent = 'Save new version'; el<HTMLElement>('cancel-annotation').hidden = false;
+        form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch (error) { showError(error); }
+    }, true);
+    if (row.proposed_effect === 'exclude' && row.review_state === 'accept') action(controls, 'Offer as model exclusion', async () => {
+      try {
+        setBusy(true);
+        await request(`${base()}/annotations/${row.annotation_id}/promote-exclusion`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        await geography.refresh(selected.value); setMessage('Accepted area is available in the “areas to leave out” list. Create a new map model to use it.');
+      } catch (error) { showError(error); } finally { setBusy(false); }
+    });
+    item.append(controls);
+    const reviewForm = document.createElement('form'); reviewForm.className = 'annotation-review';
+    const decisionLabel = document.createElement('label'); decisionLabel.textContent = 'Review decision';
+    const decision = document.createElement('select'); decision.name = 'decision';
+    for (const [value, label] of [['accept', 'Accept this version'], ['reject', 'Reject this version'], ['withdraw', 'Withdraw approval']]) {
+      const option = document.createElement('option'); option.value = value; option.textContent = label; decision.append(option);
+    }
+    decisionLabel.append(decision); reviewForm.append(decisionLabel);
+    const noteLabel = document.createElement('label'); noteLabel.textContent = 'Why?';
+    const note = document.createElement('textarea'); note.name = 'note'; note.required = true; note.maxLength = 2000; noteLabel.append(note); reviewForm.append(noteLabel);
+    const submit = document.createElement('button'); submit.textContent = 'Record decision'; reviewForm.append(submit);
+    reviewForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      try {
+        setBusy(true);
+        await request(`${base()}/annotations/${row.annotation_id}/reviews`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision: decision.value, note: note.value }) });
+        await refreshWorkspace(); setMessage('Review decision saved with the map note version.');
+      } catch (error) { showError(error); } finally { setBusy(false); }
+    });
+    item.append(reviewForm); target.append(item);
+  }
 }
 async function refreshWorkspace() {
   setBusy(true);
@@ -170,6 +258,7 @@ async function refreshWorkspace() {
   evidence = await request<Evidence[]>(`${base}/evidence`);
   hypotheses = await request<Hypothesis[]>(`${base}/hypotheses`);
   links = await request<Link[]>(`${base}/links`);
+  annotations = await request<Annotation[]>(`${base}/annotations`);
   imports = await request<ImportRow[]>(`${base}/imports`);
   auditPage = 0;
   audit = await request<AuditRow[]>(`${base}/audit?page=0`);
@@ -181,6 +270,15 @@ async function refreshWorkspace() {
   choices('link-evidence', evidence, row => String(row.title));
   choices('link-hypothesis', hypotheses, row => String(row.statement));
   choices('review-import', imports, row => String(row.original_filename));
+  choices('annotation-source', sources, row => String(row.title));
+  choices('annotation-hypothesis', hypotheses, row => String(row.statement));
+  updateAnnotationEvidence();
+  renderAnnotations();
+  el<HTMLElement>('overview-summary').replaceChildren();
+  const summary = el<HTMLElement>('overview-summary');
+  for (const [label, count] of [['Sources', sources.length], ['Original files', assets.length], ['Evidence entries', evidence.length], ['Ideas to test', hypotheses.length], ['Map notes needing review', annotations.filter(row => row.review_state === 'unreviewed').length]]) {
+    const card = document.createElement('div'); card.className = 'summary-card'; addText(card, String(count), 'strong'); addText(card, String(label), 'span'); summary.append(card);
+  }
   recordList('sources-list', sources, record => {
     const row = record as Source;
     return [row.title, `Creator: ${row.creator || 'not recorded'}`, `Locator: ${row.locator || 'not recorded'}`, `Acquired: ${row.acquisition_method}`];
@@ -189,26 +287,27 @@ async function refreshWorkspace() {
   for (const row of assets) {
     const item = document.createElement('p');
     addText(item, `${row.original_filename} · ${row.size} bytes`, 'strong');
-    addText(item, `Source: ${sources.find(source => source.id === row.source_id)?.title || 'Unknown'} · MIME: ${row.mime_type}`, 'small');
-    addText(item, `SHA-256: ${row.sha256}`, 'small');
-    const button = document.createElement('button'); button.type = 'button'; button.textContent = 'Verify original';
+    addText(item, `Source: ${sources.find(source => source.id === row.source_id)?.title || 'Unknown'}`, 'small');
+    const details = document.createElement('details'); addText(details, 'File type and integrity details', 'summary');
+    addText(details, `File type: ${row.mime_type} · SHA-256: ${row.sha256}`, 'small'); item.append(details);
+    const button = document.createElement('button'); button.type = 'button'; button.textContent = 'Check saved file';
     button.addEventListener('click', async () => {
-      try { const result = await request<{matches:boolean}>(`${base}/assets/${row.id}/verify`); setMessage(result.matches ? 'Original checksum matches.' : 'WARNING: Original checksum mismatch or missing file.'); }
+      try { const result = await request<{matches:boolean}>(`${base}/assets/${row.id}/verify`); setMessage(result.matches ? 'Saved file matches the original record.' : 'Warning: saved file is missing or has changed.'); }
       catch (error) { showError(error); }
     }); item.append(button); assetList.append(item);
   }
   if (!assets.length) addText(assetList, 'None yet.', 'small');
   recordList('evidence-list', evidence, record => {
     const row = record as Evidence;
-    return [row.title, `${row.classification} · ${row.kind}`, `Source: ${sources.find(source => source.id === row.source_id)?.title || 'Unknown'} · File: ${assets.find(asset => asset.id === row.asset_id)?.original_filename || 'Unknown'}`, `Provenance: ${row.provenance_note}`];
+    return [row.title, `${classNames[row.classification] || row.classification} · ${kindNames[row.kind] || row.kind}`, `Source: ${sources.find(source => source.id === row.source_id)?.title || 'Unknown'} · File: ${assets.find(asset => asset.id === row.asset_id)?.original_filename || 'Unknown'}`, `Connection to original: ${row.provenance_note}`];
   }, 'evidence', evidenceFields, record => !links.some(row => row.evidence_id === record.id));
   recordList('hypotheses-list', hypotheses, record => {
     const row = record as Hypothesis;
-    return [row.statement, `Test criteria: ${row.test_criteria}`];
+    return [row.statement, `How to check it: ${row.test_criteria}`];
   }, 'hypotheses', hypothesisFields, record => !links.some(row => row.hypothesis_id === record.id));
   recordList('links-list', links, record => {
     const row = record as Link;
-    return [`${evidence.find(e => e.id === row.evidence_id)?.title || 'Evidence'} ${row.relation} ${hypotheses.find(h => h.id === row.hypothesis_id)?.statement || 'hypothesis'}`];
+    return [`${evidence.find(e => e.id === row.evidence_id)?.title || 'Evidence'} ${row.relation === 'supports' ? 'supports' : 'challenges'} ${hypotheses.find(h => h.id === row.hypothesis_id)?.statement || 'the idea'}`];
   }, 'links', linkFields, () => true);
   list('imports-list', imports.map(row => `${row.original_filename} · ${row.size} bytes · ${row.sha256 ? 'sealed' : 'incomplete'} · ${row.latest_review ? `${row.latest_review.decision}: ${row.latest_review.note}` : 'not yet reviewed'}`));
   renderAudit();
@@ -249,6 +348,34 @@ function bindJson(formId: string, path: () => string, pick: (data: FormData) => 
 const field = (data: FormData, name: string) => String(data.get(name) || '');
 const base = () => `/api/investigations/${selected.value}`;
 const geography = new GeoWorkspace(request, () => selected.value, setMessage, setBusy);
+el<HTMLSelectElement>('annotation-source').addEventListener('change', updateAnnotationEvidence);
+el<HTMLSelectElement>('annotation-form').querySelector<HTMLSelectElement>('[name="kind"]')!.addEventListener('change', updateAnnotationEffect);
+el<HTMLButtonElement>('cancel-annotation').addEventListener('click', () => {
+  const form = el<HTMLFormElement>('annotation-form'); form.reset();
+  (form.elements.namedItem('annotation_id') as HTMLInputElement).value = '';
+  el<HTMLElement>('save-annotation').textContent = 'Save map note';
+  el<HTMLElement>('cancel-annotation').hidden = true;
+  updateAnnotationEvidence(); updateAnnotationEffect();
+});
+el<HTMLFormElement>('annotation-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget as HTMLFormElement;
+  const data = new FormData(form);
+  try {
+    const geojson = JSON.parse(field(data, 'geojson'));
+    const annotationId = field(data, 'annotation_id');
+    const payload = { title: field(data, 'title'), note: field(data, 'note'), correlation_note: field(data, 'correlation_note'), region: field(data, 'region'),
+      kind: field(data, 'kind'), proposed_effect: field(data, 'proposed_effect'), source_id: field(data, 'source_id'),
+      evidence_id: field(data, 'evidence_id') || null, hypothesis_id: field(data, 'hypothesis_id') || null, geojson };
+    setBusy(true);
+    await request(`${base()}/annotations${annotationId ? `/${annotationId}` : ''}`, {
+      method: annotationId ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    form.reset(); (form.elements.namedItem('annotation_id') as HTMLInputElement).value = '';
+    el<HTMLElement>('save-annotation').textContent = 'Save map note'; el<HTMLElement>('cancel-annotation').hidden = true;
+    await refreshWorkspace(); setMessage('Map note saved. Its current version is waiting for review.');
+  } catch (error) { showError(error); } finally { setBusy(false); }
+});
 bindJson('investigation-form', () => '/api/investigations', d => ({ title: field(d, 'title'), objective: field(d, 'objective') }));
 bindJson('source-form', () => `${base()}/sources`, d => ({ title: field(d, 'title'), creator: field(d, 'creator'), locator: field(d, 'locator'), acquisition_method: field(d, 'acquisition_method') }));
 bindJson('evidence-form', () => `${base()}/evidence`, d => ({ title: field(d, 'title'), source_id: field(d, 'source_id'), asset_id: field(d, 'asset_id'), classification: field(d, 'classification'), kind: field(d, 'kind'), provenance_note: field(d, 'provenance_note') }));
@@ -263,7 +390,7 @@ el<HTMLFormElement>('asset-form').addEventListener('submit', async event => {
     if (file.size > 20 * 1024 * 1024) throw new Error('File exceeds 20 MB limit');
     setBusy(true);
     await request(`${base()}/assets`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-BME-Source': field(data, 'source_id'), 'X-BME-Filename': file.name }, body: file });
-    form.reset(); await refreshWorkspace(); setMessage('Original imported and hashed.');
+    form.reset(); await refreshWorkspace(); setMessage('Original file saved and checked.');
   } catch (error) { showError(error); }
   finally { setBusy(false); }
 });

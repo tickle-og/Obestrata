@@ -20,7 +20,7 @@ from contextlib import contextmanager
 ROOT = Path(__file__).resolve().parent.parent
 MAX_JSON = 64 * 1024
 MAX_ASSET = 20 * 1024 * 1024
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 CLASSES = {"public", "internal", "confidential", "restricted", "synthetic"}
 KINDS = {"fact", "observation", "inference", "speculation", "contradiction", "unknown", "disproven"}
 
@@ -135,6 +135,9 @@ def migrate(root: Path):
             version = 5
         if version == 5:
             db.executescript((ROOT / "backend" / "006_broad_geography.sql").read_text())
+            version = 6
+        if version == 6:
+            db.executescript((ROOT / "backend" / "007_geographic_annotations.sql").read_text())
     finally:
         db.close()
     os.chmod(root / "bme.sqlite3", 0o600)
@@ -328,6 +331,56 @@ def _model_region_rows(db, inv, model_id, region):
     return model, item, primary, exclusions
 
 
+def _annotation_revision(db, inv, annotation_id):
+    row = db.execute("SELECT r.* FROM geographic_annotation_revisions r WHERE r.investigation_id=? AND r.annotation_id=? ORDER BY r.version DESC LIMIT 1", (inv, annotation_id)).fetchone()
+    if row is None:
+        raise ApiError(404, "Map note not found in this investigation")
+    return row
+
+
+def _annotation_state(db, revision_id):
+    row = db.execute("SELECT decision FROM geographic_annotation_reviews WHERE revision_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1", (revision_id,)).fetchone()
+    return row["decision"] if row else "unreviewed"
+
+
+def _reviewed_boundary_available(db, boundary):
+    revision_id = boundary["annotation_revision_id"]
+    if not revision_id:
+        return True
+    revision = db.execute("SELECT investigation_id,annotation_id,version FROM geographic_annotation_revisions WHERE id=?", (revision_id,)).fetchone()
+    if revision is None or _annotation_state(db, revision_id) != "accept":
+        return False
+    latest = db.execute("SELECT MAX(version) FROM geographic_annotation_revisions WHERE investigation_id=? AND annotation_id=?", (revision["investigation_id"], revision["annotation_id"])).fetchone()[0]
+    return revision["version"] == latest
+
+
+def _annotation_fields(db, inv, data):
+    geo = _geo()
+    region = _enum(data, "region", set(geo.REGIONS))
+    kind = _enum(data, "kind", {"observation", "claim", "contradiction", "unknown"})
+    effect = _enum(data, "proposed_effect", {"none", "exclude"}, "none")
+    if kind in {"unknown", "contradiction"} and effect == "exclude":
+        raise ApiError(400, "Missing or conflicting information cannot propose an exclusion")
+    source_id = _text(data, "source_id", 32)
+    _exists(db, "sources", inv, source_id)
+    evidence_id = data.get("evidence_id") or None
+    hypothesis_id = data.get("hypothesis_id") or None
+    if evidence_id:
+        if not isinstance(evidence_id, str) or not re.fullmatch(r"[0-9a-f]{32}", evidence_id):
+            raise ApiError(400, "Invalid evidence link")
+        _exists(db, "evidence", inv, evidence_id)
+        match = db.execute("SELECT 1 FROM evidence WHERE investigation_id=? AND id=? AND source_id=?", (inv, evidence_id, source_id)).fetchone()
+        if not match:
+            raise ApiError(400, "Evidence and source do not match")
+    if hypothesis_id:
+        if not isinstance(hypothesis_id, str) or not re.fullmatch(r"[0-9a-f]{32}", hypothesis_id):
+            raise ApiError(400, "Invalid idea link")
+        _exists(db, "hypotheses", inv, hypothesis_id)
+    geometry = _geo_result(lambda local: local.validate_annotation(data.get("geojson"), region, effect))
+    return (region, _text(data, "title"), _text(data, "note", 2000), kind, effect,
+            geometry, _text(data, "correlation_note", 2000, False), source_id, evidence_id, hypothesis_id, geo.ENGINE_VERSION)
+
+
 def _viewport_bounds(query_string):
     query = parse_qs(query_string, keep_blank_values=True)
     if set(query) != {"xmin", "ymin", "xmax", "ymax"} or any(len(values) != 1 or len(values[0]) > 32 for values in query.values()):
@@ -409,13 +462,33 @@ class Service:
                 if len(parts) == 4 and parts[3] == "links":
                     return _rows(db, "SELECT * FROM evidence_hypotheses WHERE investigation_id=? ORDER BY created_at DESC", (inv,))
                 if len(parts) == 4 and parts[3] == "boundaries":
-                    return _rows(db, "SELECT id,investigation_id,version,region,crs,source_label,justification,uncertainty_m,projected_area_m2,source_format,source_sha256,source_table,created_at FROM investigation_boundaries WHERE investigation_id=? ORDER BY version DESC", (inv,))
+                    rows = _rows(db, "SELECT id,investigation_id,version,region,crs,source_label,justification,uncertainty_m,projected_area_m2,source_format,source_sha256,source_table,annotation_revision_id,created_at FROM investigation_boundaries WHERE investigation_id=? ORDER BY version DESC", (inv,))
+                    for row in rows:
+                        row["available_for_model"] = _reviewed_boundary_available(db, row)
+                    return rows
                 if len(parts) == 4 and parts[3] == "grids":
                     return _rows(db, "SELECT * FROM geographic_grids WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC", (inv,))
                 if len(parts) == 4 and parts[3] == "models":
                     return _rows(db, "SELECT id,investigation_id,version,resolution_m,outside_reserve,source_label,justification,created_at FROM geographic_models WHERE investigation_id=? ORDER BY version DESC", (inv,))
                 if len(parts) == 4 and parts[3] == "reference-layers":
                     return _rows(db, "SELECT id,investigation_id,region,source_label,source_format,source_sha256,source_table,created_at FROM geographic_reference_layers WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC", (inv,))
+                if len(parts) == 4 and parts[3] == "annotations":
+                    rows = _rows(db, "SELECT r.* FROM geographic_annotation_revisions r WHERE r.investigation_id=? AND r.version=(SELECT MAX(version) FROM geographic_annotation_revisions WHERE investigation_id=r.investigation_id AND annotation_id=r.annotation_id) ORDER BY r.created_at DESC,r.rowid DESC", (inv,))
+                    for row in rows:
+                        row["review_state"] = _annotation_state(db, row["id"])
+                        row.pop("geometry_json")
+                    return rows
+                if len(parts) == 5 and parts[3] == "annotations":
+                    latest = _annotation_revision(db, inv, parts[4])
+                    revisions = _rows(db, "SELECT * FROM geographic_annotation_revisions WHERE investigation_id=? AND annotation_id=? ORDER BY version DESC", (inv, parts[4]))
+                    reviews = _rows(db, "SELECT id,revision_id,decision,note,created_at FROM geographic_annotation_reviews WHERE investigation_id=? AND revision_id IN (SELECT id FROM geographic_annotation_revisions WHERE investigation_id=? AND annotation_id=?) ORDER BY created_at DESC,rowid DESC", (inv, inv, parts[4]))
+                    def annotation_detail(geo):
+                        if latest["engine_version"] != geo.ENGINE_VERSION:
+                            raise geo.GeoError("Geographic engine changed; review this map note", 409)
+                        local = geo.reproject(geo.shape(json.loads(latest["geometry_json"])), "EPSG:4326", geo.REGIONS[latest["region"]]["crs"])
+                        return {"latest": dict(latest), "review_state": _annotation_state(db, latest["id"]),
+                                "projected_geometry": geo.mapping(local), "revisions": revisions, "reviews": reviews}
+                    return _geo_result(annotation_detail)
                 if len(parts) == 5 and parts[3] == "reference-layers":
                     layer = db.execute("SELECT * FROM geographic_reference_layers WHERE investigation_id=? AND id=?", (inv, parts[4])).fetchone()
                     if layer is None:
@@ -518,6 +591,32 @@ class Service:
                     _enum(data, "decision", {"investigate", "reimport", "retain"}), _text(data, "note", 2000), _now()))
                 _audit(db, inv, "import_reviewed", "asset_import", import_id)
                 return {"id": review_id}
+            if len(parts) == 6 and parts[:2] == ["api", "investigations"] and parts[3] == "annotations":
+                inv, annotation_id, action = parts[2], parts[4], parts[5]
+                _investigation(db, inv, active=True)
+                revision = _annotation_revision(db, inv, annotation_id)
+                if action == "reviews":
+                    decision = _enum(data, "decision", {"accept", "reject", "withdraw"})
+                    if decision == "accept" and revision["engine_version"] != _geo().ENGINE_VERSION:
+                        raise ApiError(409, "Geographic engine changed; revise this map note before acceptance")
+                    review_id = _id()
+                    db.execute("INSERT INTO geographic_annotation_reviews VALUES (?,?,?,?,?,?)", (review_id, inv, revision["id"], decision, _text(data, "note", 2000), _now()))
+                    _audit(db, inv, "annotation_" + decision, "geographic_annotation", annotation_id)
+                    return {"id": review_id, "decision": decision, "version": revision["version"]}
+                if action == "promote-exclusion":
+                    if revision["proposed_effect"] != "exclude" or _annotation_state(db, revision["id"]) != "accept":
+                        raise ApiError(409, "Only an accepted area proposed for exclusion can be used")
+                    previous = db.execute("SELECT id FROM investigation_boundaries WHERE investigation_id=? AND annotation_revision_id=?", (inv, revision["id"])).fetchone()
+                    if previous:
+                        return {"id": previous["id"]}
+                    def promote(geo):
+                        geometry_json, crs, area = geo.validate_boundary(json.loads(revision["geometry_json"]), revision["region"])
+                        result = _save_boundary(db, inv, geo, {"region": revision["region"], "source_label": revision["title"], "justification": revision["note"], "uncertainty_m": 0}, geometry_json, crs, area, "reviewed_annotation")
+                        db.execute("UPDATE investigation_boundaries SET annotation_revision_id=? WHERE id=?", (revision["id"], result["id"]))
+                        _audit(db, inv, "annotation_exclusion_available", "geographic_annotation", annotation_id)
+                        return result
+                    return _geo_result(promote)
+                raise ApiError(404, "Route not found")
             if len(parts) != 4 or parts[:2] != ["api", "investigations"]:
                 raise ApiError(404, "Route not found")
             inv, kind = parts[2:]
@@ -528,6 +627,13 @@ class Service:
                     geometry_json, crs, area = geo.validate_boundary(data.get("geojson"), region)
                     return _save_boundary(db, inv, geo, data, geometry_json, crs, area)
                 return _geo_result(create_boundary)
+            if kind == "annotations":
+                fields = _annotation_fields(db, inv, data)
+                annotation_id, revision_id = _id(), _id()
+                db.execute("INSERT INTO geographic_annotations VALUES (?,?,?)", (annotation_id, inv, _now()))
+                db.execute("INSERT INTO geographic_annotation_revisions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (revision_id, inv, annotation_id, 1, *fields, _now()))
+                _audit(db, inv, "annotation_created", "geographic_annotation", annotation_id)
+                return {"id": annotation_id, "revision_id": revision_id, "version": 1, "review_state": "unreviewed"}
             if kind == "drawn-boundaries":
                 def create_drawn(geo):
                     region = _enum(data, "region", set(geo.REGIONS))
@@ -570,6 +676,8 @@ class Service:
                             row = db.execute("SELECT * FROM investigation_boundaries WHERE investigation_id=? AND id=?", (inv, exclusion_id)).fetchone()
                             if row is None or row["region"] != region:
                                 raise geo.GeoError("Exclusion must belong to the selected region and investigation")
+                            if not _reviewed_boundary_available(db, row):
+                                raise geo.GeoError("A reviewed map note changed or lost approval; choose another exclusion")
                             exclusions.append(row)
                         weight = geo.number(entry.get("weight"), "region weight", 0, 1)
                         if weight <= 0:
@@ -682,6 +790,15 @@ class Service:
                 return new
             _investigation(db, inv, active=True)
             kind, ident = parts[3:]
+            if kind == "annotations":
+                old = _annotation_revision(db, inv, ident)
+                fields = _annotation_fields(db, inv, data)
+                revision_id = _id()
+                version = old["version"] + 1
+                db.execute("INSERT INTO geographic_annotation_revisions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (revision_id, inv, ident, version, *fields, _now()))
+                _history(db, inv, "geographic_annotation", ident, "annotation_revised", dict(old), dict(db.execute("SELECT * FROM geographic_annotation_revisions WHERE id=?", (revision_id,)).fetchone()))
+                _audit(db, inv, "annotation_revised", "geographic_annotation", ident)
+                return {"id": ident, "revision_id": revision_id, "version": version, "review_state": "unreviewed"}
             allowed = {
                 "sources": {"title", "creator", "locator", "acquisition_method"},
                 "evidence": {"title", "classification", "kind", "provenance_note"},
@@ -735,9 +852,9 @@ class Service:
             if row is None:
                 raise ApiError(404, "Record not found in this investigation")
             dependencies = {
-                "sources": (("assets", "source_id"), ("asset_imports", "source_id"), ("evidence", "source_id")),
-                "evidence": (("evidence_hypotheses", "evidence_id"),),
-                "hypotheses": (("evidence_hypotheses", "hypothesis_id"),),
+                "sources": (("assets", "source_id"), ("asset_imports", "source_id"), ("evidence", "source_id"), ("geographic_annotation_revisions", "source_id")),
+                "evidence": (("evidence_hypotheses", "evidence_id"), ("geographic_annotation_revisions", "evidence_id")),
+                "hypotheses": (("evidence_hypotheses", "hypothesis_id"), ("geographic_annotation_revisions", "hypothesis_id")),
                 "links": (),
             }
             for related, column in dependencies[kind]:
