@@ -40,7 +40,17 @@ export class ProbabilityWorkspace {
               busy: (value: boolean) => void, showOnMap: (id: string, geographicId: string) => Promise<void>) {
     this.request = request; this.activeInvestigation = activeInvestigation; this.message = message;
     this.busy = busy; this.showOnMap = showOnMap;
-    get<HTMLSelectElement>('probability-base-map').addEventListener('change', () => { void this.loadBaseSummary(); });
+    get<HTMLSelectElement>('probability-base-map').addEventListener('change', event => {
+      const select = event.currentTarget as HTMLSelectElement;
+      const mapId = select.value;
+      if (get<HTMLFormElement>('probability-base-form').dataset.parentId) this.resetBaseForm();
+      select.value = mapId;
+      void this.loadBaseSummary();
+    });
+    get<HTMLButtonElement>('probability-cancel-revision').addEventListener('click', () => {
+      this.resetBaseForm();
+      void this.loadBaseSummary();
+    });
     get<HTMLSelectElement>('probability-select').addEventListener('change', () => { void this.loadSelected(); });
     get<HTMLSelectElement>('probability-evidence').addEventListener('change', () => this.fillAnnotations());
     get<HTMLSelectElement>('probability-update-form').querySelector<HTMLSelectElement>('[name="target"]')!
@@ -62,6 +72,7 @@ export class ProbabilityWorkspace {
   }
 
   async refresh(inv: string, preferred = '') {
+    if (inv !== this.currentInvestigation) this.resetBaseForm();
     this.currentInvestigation = inv;
     if (!inv) { this.detail = null; return; }
     // The local server admits four requests at once; refresh in order so a map
@@ -79,7 +90,7 @@ export class ProbabilityWorkspace {
     if (preferred) get<HTMLSelectElement>('probability-select').value = preferred;
     this.options('probability-evidence', evidence.filter(row => row.kind !== 'unknown'),
       row => (row as Evidence).title, 'Choose evidence');
-    await this.loadBaseSummary();
+    if (!get<HTMLFormElement>('probability-base-form').dataset.parentId) await this.loadBaseSummary();
     await this.loadSelected();
   }
 
@@ -138,6 +149,14 @@ export class ProbabilityWorkspace {
     }));
   }
 
+  private resetBaseForm() {
+    const form = get<HTMLFormElement>('probability-base-form');
+    delete form.dataset.parentId;
+    form.reset(); this.baseSummary = null; this.renderScenarios();
+    form.querySelector<HTMLButtonElement>('button[type="submit"]')!.textContent = 'Save starting version';
+    get<HTMLButtonElement>('probability-cancel-revision').hidden = true;
+  }
+
   private async saveBase(event: Event) {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
@@ -154,8 +173,7 @@ export class ProbabilityWorkspace {
         : `${this.base()}/probability-models`, parent
         ? { title, reason, scenarios }
         : { title, reason, geographic_model_id: get<HTMLSelectElement>('probability-base-map').value, scenarios });
-      form.dataset.parentId = ''; form.reset();
-      get<HTMLButtonElement>('probability-base-form').querySelector<HTMLButtonElement>('button')!.textContent = 'Save starting version';
+      this.resetBaseForm();
       await this.refresh(this.activeInvestigation(), result.id);
       this.message('Comparison version saved. Its shares reflect the assumptions you entered.');
     } catch (error) { this.showError(error); } finally { this.busy(false); }
@@ -240,7 +258,8 @@ export class ProbabilityWorkspace {
       form.dataset.parentId = detail.model.id;
       (form.elements.namedItem('title') as HTMLInputElement).value = `${detail.model.title} revised`.slice(0, 300);
       (form.elements.namedItem('reason') as HTMLTextAreaElement).value = '';
-      form.querySelector<HTMLButtonElement>('button')!.textContent = 'Save revised version';
+      form.querySelector<HTMLButtonElement>('button[type="submit"]')!.textContent = 'Save revised version';
+      get<HTMLButtonElement>('probability-cancel-revision').hidden = false;
       form.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }); controls.append(revise); target.append(controls);
   }

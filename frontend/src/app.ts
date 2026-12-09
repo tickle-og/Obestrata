@@ -8,7 +8,7 @@ type Asset = RecordRow & { original_filename: string; mime_type: string; sha256:
 type Evidence = RecordRow & { title: string; classification: string; kind: string; provenance_note: string; source_id: string; asset_id: string };
 type Hypothesis = RecordRow & { statement: string; test_criteria: string };
 type Link = RecordRow & { evidence_id: string; hypothesis_id: string; relation: string };
-type Annotation = RecordRow & { annotation_id: string; version: number; region: string; title: string; note: string; correlation_note: string; kind: string; proposed_effect: string; source_id: string; evidence_id: string | null; hypothesis_id: string | null; review_state: string; needs_revalidation: boolean };
+type Annotation = RecordRow & { annotation_id: string; version: number; region: string; title: string; note: string; correlation_note: string; kind: string; proposed_effect: string; source_id: string; evidence_id: string | null; hypothesis_id: string | null; review_state: string; needs_revalidation: boolean; exclusion_offered: boolean };
 type AnnotationDetail = { latest: Annotation & { geometry_json: string }; review_state: string; projected_geometry: { type: string; coordinates?: unknown }; revisions: Annotation[]; reviews: { decision: string; note: string; created_at: number }[] };
 type ImportRow = RecordRow & { original_filename: string; size: number; sha256: string | null; latest_review: { decision: string; note: string } | null };
 type AuditRow = RecordRow & { action: string; entity_type: string; entity_id: string; created_at: number };
@@ -25,6 +25,7 @@ let evidence: Evidence[] = [];
 let hypotheses: Hypothesis[] = [];
 let links: Link[] = [];
 let annotations: Annotation[] = [];
+const reviewDrafts = new Map<string, { decision: string; note: string }>();
 let imports: ImportRow[] = [];
 let audit: AuditRow[] = [];
 let auditPage = 0;
@@ -92,7 +93,7 @@ function openEdit(title: string, path: string, row: RecordRow, fields: EditField
   }
   el<HTMLDialogElement>('edit-dialog').showModal();
 }
-function recordList(id: string, rows: RecordRow[], describe: (row: RecordRow) => string[], kind: string, fields: EditField[], canDelete: (row: RecordRow) => boolean) {
+function recordList(id: string, rows: RecordRow[], describe: (row: RecordRow) => string[], kind: string, fields: EditField[]) {
   const target = el<HTMLElement>(id); target.replaceChildren();
   if (!rows.length) { addText(target, 'None yet.', 'small'); return; }
   for (const row of rows) {
@@ -103,8 +104,9 @@ function recordList(id: string, rows: RecordRow[], describe: (row: RecordRow) =>
     const controls = document.createElement('div'); controls.className = 'actions';
     const noun = ({ sources: 'source', evidence: 'evidence entry', hypotheses: 'idea', links: 'connection' } as Record<string, string>)[kind] || 'record';
     action(controls, 'Edit', () => openEdit(`Edit ${noun}`, `${base()}/${kind}/${row.id}`, row, fields), true);
-    if (canDelete(row)) action(controls, kind === 'links' ? 'Remove link' : 'Delete', () => removeRecord(kind, row), true);
-    else addText(item, 'Deletion is blocked while another record or original file refers to this entry.', 'small');
+    const blockers = (row.deletion_blockers as string[] | undefined) ?? [];
+    if (blockers.length) addText(item, `Deletion blocked by ${blockers.join(', ')}.`, 'small');
+    else action(controls, kind === 'links' ? 'Remove link' : 'Delete', () => removeRecord(kind, row), true);
     item.append(controls); target.append(item);
   }
 }
@@ -136,8 +138,7 @@ function renderArchived() {
     target.append(item);
   }
 }
-async function refreshInvestigations() {
-  const previous = selected.value;
+async function refreshInvestigations(previous = selected.value) {
   investigations = await request<Investigation[]>('/api/investigations');
   choices('investigation-select', investigations.filter(row => row.archived_at === null), row => String(row.title));
   selected.value = investigations.some(row => row.id === previous && row.archived_at === null) ? previous : '';
@@ -233,10 +234,12 @@ function renderAnnotations() {
         form.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } catch (error) { showError(error); }
     }, true);
-    if (row.proposed_effect === 'exclude' && row.review_state === 'accept') action(controls, 'Offer as model exclusion', async () => {
+    if (row.exclusion_offered) addText(item, 'Available as a model exclusion while this version is accepted.', 'small');
+    if (row.proposed_effect === 'exclude' && row.review_state === 'accept' && !row.exclusion_offered) action(controls, 'Offer as model exclusion', async () => {
       try {
         setBusy(true);
         await request(`${base()}/annotations/${row.annotation_id}/promote-exclusion`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        row.exclusion_offered = true; renderAnnotations();
         await geography.refresh(selected.value); setMessage('Accepted area is available in the “areas to leave out” list. Create a new map model to use it.');
       } catch (error) { showError(error); } finally { setBusy(false); }
     });
@@ -250,12 +253,17 @@ function renderAnnotations() {
     decisionLabel.append(decision); reviewForm.append(decisionLabel);
     const noteLabel = document.createElement('label'); noteLabel.textContent = 'Why?';
     const note = document.createElement('textarea'); note.name = 'note'; note.required = true; note.maxLength = 2000; noteLabel.append(note); reviewForm.append(noteLabel);
+    const draft = reviewDrafts.get(row.id);
+    if (draft) { decision.value = draft.decision; note.value = draft.note; }
+    const saveDraft = () => reviewDrafts.set(row.id, { decision: decision.value, note: note.value });
+    decision.addEventListener('change', saveDraft); note.addEventListener('input', saveDraft);
     const submit = document.createElement('button'); submit.textContent = 'Record decision'; reviewForm.append(submit);
     reviewForm.addEventListener('submit', async event => {
       event.preventDefault();
       try {
         setBusy(true);
         await request(`${base()}/annotations/${row.annotation_id}/reviews`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision: decision.value, note: note.value }) });
+        reviewDrafts.delete(row.id);
         await refreshWorkspace(); setMessage('Review decision saved with the map note version.');
       } catch (error) { showError(error); } finally { setBusy(false); }
     });
@@ -301,7 +309,7 @@ async function refreshWorkspace() {
   recordList('sources-list', sources, record => {
     const row = record as Source;
     return [row.title, `Creator: ${row.creator || 'not recorded'}`, `Locator: ${row.locator || 'not recorded'}`, `Acquired: ${row.acquisition_method}`];
-  }, 'sources', sourceFields, record => !assets.some(row => row.source_id === record.id) && !imports.some(row => row.source_id === record.id) && !evidence.some(row => row.source_id === record.id));
+  }, 'sources', sourceFields);
   const assetList = el<HTMLElement>('assets-list'); assetList.replaceChildren();
   for (const row of assets) {
     const item = document.createElement('p');
@@ -321,15 +329,15 @@ async function refreshWorkspace() {
   recordList('evidence-list', evidence, record => {
     const row = record as Evidence;
     return [row.title, `${classNames[row.classification] || row.classification} · ${kindNames[row.kind] || row.kind}`, `Source: ${sources.find(source => source.id === row.source_id)?.title || 'Unknown'} · File: ${assets.find(asset => asset.id === row.asset_id)?.original_filename || 'Unknown'}`, `Connection to original: ${row.provenance_note}`];
-  }, 'evidence', evidenceFields, record => !links.some(row => row.evidence_id === record.id));
+  }, 'evidence', evidenceFields);
   recordList('hypotheses-list', hypotheses, record => {
     const row = record as Hypothesis;
     return [row.statement, `How to check it: ${row.test_criteria}`];
-  }, 'hypotheses', hypothesisFields, record => !links.some(row => row.hypothesis_id === record.id));
+  }, 'hypotheses', hypothesisFields);
   recordList('links-list', links, record => {
     const row = record as Link;
     return [`${evidence.find(e => e.id === row.evidence_id)?.title || 'Evidence'} ${row.relation === 'supports' ? 'supports' : 'challenges'} ${hypotheses.find(h => h.id === row.hypothesis_id)?.statement || 'the idea'}`];
-  }, 'links', linkFields, () => true);
+  }, 'links', linkFields);
   list('imports-list', imports.map(row => `${row.original_filename} · ${row.size} bytes · ${row.sha256 ? 'sealed' : 'incomplete'} · ${row.latest_review ? `${row.latest_review.decision}: ${row.latest_review.note}` : 'not yet reviewed'}`));
   renderAudit();
   renderHistory();
@@ -395,8 +403,17 @@ function bindJson(formId: string, path: () => string, pick: (data: FormData) => 
     try {
       const payload = pick(new FormData(form));
       setBusy(true);
-      await request(path(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-      form.reset(); await refreshInvestigations(); setMessage('Saved.');
+      const created = await request<{ id: string }>(path(), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      form.reset();
+      if (formId === 'investigation-form') {
+        selectView('overview');
+        await refreshInvestigations(created.id);
+      } else {
+        await refreshInvestigations();
+      }
+      setMessage('Saved.');
     } catch (error) { showError(error); }
     finally { setBusy(false); }
   });
@@ -448,7 +465,15 @@ el<HTMLFormElement>('asset-form').addEventListener('submit', async event => {
   try {
     if (file.size > 20 * 1024 * 1024) throw new Error('File exceeds 20 MB limit');
     setBusy(true);
-    await request(`${base()}/assets`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-BME-Source': field(data, 'source_id'), 'X-BME-Filename': encodeURIComponent(file.name) }, body: file });
+    const assetPath = `${base()}/assets`;
+    const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+    const sha256 = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+    const saved = await request<Asset[]>(assetPath);
+    if (saved.some(row => row.sha256 === sha256) &&
+        !window.confirm('A saved file in this investigation has the same SHA-256 hash. Save a separate original anyway?')) {
+      setMessage('Duplicate upload canceled.'); return;
+    }
+    await request(assetPath, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-BME-Source': field(data, 'source_id'), 'X-BME-Filename': encodeURIComponent(file.name) }, body: file });
     form.reset(); await refreshWorkspace(); setMessage('Original file saved and checked.');
   } catch (error) { showError(error); }
   finally { setBusy(false); }

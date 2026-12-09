@@ -359,6 +359,28 @@ class AppTests(unittest.TestCase):
         self.assertEqual(json.loads(next(row for row in history if row["action"] == "evidence_deleted")["before_json"])["title"], "Revised observation")
         self.assertEqual(self.service.get(f"/api/investigations/{inv}/history?page=1"), [])
 
+    def test_relationship_errors_and_deletion_reasons(self):
+        inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]
+        base = f"/api/investigations/{inv}"
+        source = self.service.post(base + "/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
+        evidence_id, idea_id = "a" * 32, "b" * 32
+        with self.assertRaisesRegex(ApiError, "Evidence not found"):
+            self.service.post(base + "/links", {"evidence_id": evidence_id, "hypothesis_id": idea_id})
+        asset = self.service.upload(inv, source, "fixture.txt", "text/plain", io.BytesIO(b"sample"), 6)["id"]
+        evidence_id = self.service.post(base + "/evidence", {"source_id": source, "asset_id": asset,
+            "title": "Invented observation", "provenance_note": "Synthetic source"})["id"]
+        payload = {"evidence_id": evidence_id, "hypothesis_id": idea_id, "relation": "supports"}
+        with self.assertRaisesRegex(ApiError, "Hypothesis not found"):
+            self.service.post(base + "/links", payload)
+        payload["hypothesis_id"] = self.service.post(base + "/hypotheses", {
+            "statement": "Invented idea", "test_criteria": "Check fixture"})["id"]
+        self.service.post(base + "/links", payload)
+        with self.assertRaisesRegex(ApiError, "connection already exists"):
+            self.service.post(base + "/links", payload)
+        self.assertIn("original files", self.service.get(base + "/sources")[0]["deletion_blockers"])
+        self.assertIn("evidence-to-idea connections", self.service.get(base + "/evidence")[0]["deletion_blockers"])
+        self.assertIn("evidence-to-idea connections", self.service.get(base + "/hypotheses")[0]["deletion_blockers"])
+
     def test_mismatched_or_symlinked_stage_is_not_adopted(self):
         inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]
         src = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]

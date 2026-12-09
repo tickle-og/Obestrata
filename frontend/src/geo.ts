@@ -691,6 +691,7 @@ export class GeoWorkspace {
       text(target, `Initial area share: ${percent(cell.prior_probability)}`);
       text(target, `Share left for places outside: ${percent(cell.outside_reserve)}`);
     }
-    text(target, `Status: not yet investigated. Map notes have not changed this initial estimate.`);
+    if (cell.result_share === undefined) text(target, 'Status: not yet investigated. The base map shows the initial estimate.');
+    else text(target, 'Result uses the selected comparison and its saved evidence updates.');
   }
 }

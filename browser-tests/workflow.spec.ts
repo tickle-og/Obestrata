@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, createConnection } from 'node:net';
@@ -104,7 +104,7 @@ test('draw the first area, undo a corner, and cancel with Escape', async ({ page
 
 test('local access, evidence workflow, review history, and reload', async ({ page, request }) => {
   const remoteRequests: string[] = [];
-  page.on('request', item => { if (!item.url().startsWith(base)) remoteRequests.push(item.url()); });
+  page.on('request', item => { if (!item.url().startsWith(base) && !item.url().startsWith('blob:')) remoteRequests.push(item.url()); });
   expect((await request.get(`${base}/api/investigations`)).status()).toBe(403);
   await page.goto(base);
   await expect(page.locator('#access-panel')).toBeVisible();
@@ -119,7 +119,8 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#investigation-form input[name="title"]').fill('Synthetic browser case');
   await page.locator('#investigation-form textarea[name="objective"]').fill('Exercise the local workflow');
   await page.locator('#investigation-form button').click();
-  await page.locator('#investigation-select').selectOption({ label: 'Synthetic browser case' });
+  await expect(page.locator('#investigation-select option:checked')).toHaveText('Synthetic browser case');
+  await expect(page.locator('#view-overview')).toBeVisible();
   const investigation = await page.locator('#investigation-select').inputValue();
   await page.getByRole('button', { name: 'Sources & files' }).click();
 
@@ -129,14 +130,46 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await expect(page.locator('#sources-list')).toContainText('Invented source');
   await page.locator('#asset-source').selectOption({ label: 'Invented source' });
   const source = await page.locator('#asset-source').inputValue();
-  await page.locator('#asset-form input[type="file"]').setInputFiles({ name: 'fixture.txt', mimeType: 'text/plain', buffer: Buffer.from('Synthetic browser evidence') });
+  await page.locator('#asset-form input[type="file"]').setInputFiles({ name: 'café’s 試験.txt', mimeType: 'text/plain', buffer: Buffer.from('Synthetic browser evidence <b>literal text</b>') });
   await page.locator('#asset-form button').click();
-  await expect(page.locator('#assets-list')).toContainText('fixture.txt');
+  await expect(page.locator('#assets-list')).toContainText('café’s 試験.txt');
+  const original = page.locator('#assets-list p').filter({ hasText: 'café’s 試験.txt' });
+  await original.getByRole('button', { name: 'Open saved file' }).click();
+  await expect(page.locator('#asset-preview pre')).toHaveText('Synthetic browser evidence <b>literal text</b>');
+  await expect(page.locator('#asset-preview b')).toHaveCount(0);
+  const [download] = await Promise.all([
+    page.waitForEvent('download'), page.getByRole('link', { name: 'Download original' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe('café’s 試験.txt');
+  expect(readFileSync((await download.path())!, 'utf8')).toBe('Synthetic browser evidence <b>literal text</b>');
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.locator('#asset-source').selectOption(source);
+  await page.locator('#asset-form input[type="file"]').setInputFiles({
+    name: 'Invented same bytes.txt', mimeType: 'text/plain',
+    buffer: Buffer.from('Synthetic browser evidence <b>literal text</b>'),
+  });
+  page.once('dialog', dialog => { expect(dialog.message()).toContain('same SHA-256'); return dialog.dismiss(); });
+  await page.locator('#asset-form button').click();
+  await expect(page.locator('#message')).toContainText('Duplicate upload canceled');
+  await expect(page.locator('#assets-list')).not.toContainText('Invented same bytes.txt');
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#asset-form button').click();
+  await expect(page.locator('#assets-list')).toContainText('Invented same bytes.txt');
+  await page.locator('#asset-source').selectOption(source);
+  await page.locator('#asset-form input[type="file"]').setInputFiles({
+    name: 'Invented pixel.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aSioAAAAASUVORK5CYII=', 'base64'),
+  });
+  await page.locator('#asset-form button').click();
+  const image = page.locator('#assets-list p').filter({ hasText: 'Invented pixel.png' });
+  await image.getByRole('button', { name: 'Open saved file' }).click();
+  await expect.poll(() => page.locator('#asset-preview img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('button', { name: 'Evidence & ideas' }).click();
 
   await page.locator('#evidence-form input[name="title"]').fill('Synthetic observation');
   await page.locator('#evidence-source').selectOption({ label: 'Invented source' });
-  await page.locator('#evidence-asset').selectOption({ label: 'fixture.txt' });
+  await page.locator('#evidence-asset').selectOption({ label: 'café’s 試験.txt' });
   await page.locator('#evidence-form select[name="classification"]').selectOption('synthetic');
   await page.locator('#evidence-form textarea[name="provenance_note"]').fill('From invented source');
   await page.locator('#evidence-form button').click();
@@ -150,7 +183,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#link-form button').click();
   await expect(page.locator('#links-list')).toContainText('supports');
   await page.getByRole('button', { name: 'Sources & files' }).click();
-  await page.locator('#assets-list button').click();
+  await original.getByRole('button', { name: 'Check saved file' }).click();
   await page.getByRole('button', { name: 'Review & history' }).click();
   await expect(page.locator('#message')).toContainText('Saved file matches');
   await expect(page.locator('#audit-list')).toContainText('asset_imported');
@@ -264,6 +297,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#geo-draw-source').fill('Invented drawn area');
   await page.locator('#geo-draw-justification').fill('Synthetic browser drawing');
   await page.locator('#geo-draw-start').click();
+  await expect(page.locator('#geo-map')).toHaveClass(/drawing/);
   const box = await page.locator('#geo-map').boundingBox();
   if (!box) throw new Error('Map not visible');
   await page.mouse.click(box.x + box.width / 2 - 18, box.y + box.height / 2 - 18);
@@ -280,12 +314,22 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   ]] }));
   await page.locator('#annotation-form button#save-annotation').click();
   await expect(page.locator('#annotations-list')).toContainText('Waiting for review');
-  await page.locator('#annotations-list .annotation-review textarea').fill('Accepted synthetic example');
-  await page.locator('#annotations-list .annotation-review button').click();
+  await page.locator('#annotation-form input[name="title"]').fill('Invented draft note');
+  await page.locator('#annotation-form textarea[name="note"]').fill('Synthetic draft target');
+  await page.locator('#annotation-source').selectOption({ label: 'Invented source revised' });
+  await page.locator('#annotation-form textarea[name="geojson"]').fill(JSON.stringify({ type: 'Point', coordinates: [-105.03, 39.72] }));
+  await page.locator('#save-annotation').click();
+  const draftNote = page.locator('.annotation-record').filter({ hasText: 'Invented draft note' });
+  const claim = page.locator('.annotation-record').filter({ hasText: 'Invented mapped claim' });
+  await draftNote.locator('textarea').fill('Unsaved synthetic review');
+  await claim.locator('textarea').fill('Accepted synthetic example');
+  await claim.getByRole('button', { name: 'Record decision' }).click();
+  await expect(draftNote.locator('textarea')).toHaveValue('Unsaved synthetic review');
   await expect(page.locator('#annotations-list')).toContainText('Accepted');
   await page.locator('#annotations-list').getByRole('button', { name: 'Offer as model exclusion' }).click();
   await expect(page.locator('#model-conus-exclusion')).toContainText('Invented mapped claim');
-  await page.locator('#annotations-list').getByRole('button', { name: 'Show on map' }).click();
+  await expect(page.getByRole('button', { name: 'Offer as model exclusion' })).toHaveCount(0);
+  await claim.getByRole('button', { name: 'Show on map' }).click();
   await expect(page.locator('#geo-map .geo-annotation')).toBeVisible();
   expect(remoteRequests).toEqual([]);
 });
@@ -336,7 +380,7 @@ test('probability comparison creates a reversible version and shows conditional 
   await page.locator('#probability-scenarios input[type="checkbox"]').last().check();
   await page.locator('#probability-base-form input[name="title"]').fill('Invented comparison');
   await page.locator('#probability-base-form textarea[name="reason"]').fill('Equal starting shares for synthetic ideas');
-  await page.locator('#probability-base-form button').click();
+  await page.locator('#probability-base-form button[type=submit]').click();
   await expect(page.locator('#message')).toContainText('Comparison version saved');
   await expect(page.locator('#probability-select')).toContainText('Invented comparison');
   await expect(page.locator('#probability-summary')).toContainText('Start 50.00% → Result 50.00%');
@@ -356,10 +400,24 @@ test('probability comparison creates a reversible version and shows conditional 
   await expect(page.locator('#map-result-legend')).toBeVisible();
   await expect(page.locator('#geo-map .geo-cell').first()).toBeVisible();
   await page.locator('#geo-map .geo-cell').first().click();
+  await expect(page.locator('#geo-cell-info')).toContainText('Comparison starting share');
   await expect(page.locator('#geo-cell-info')).toContainText('Result share under entered assumptions');
+  await expect(page.locator('#geo-cell-info')).not.toContainText('Map notes have not changed');
   page.once('dialog', dialog => dialog.accept('Compare without the invented observation'));
   await page.getByRole('button', { name: 'Leave out in a new version' }).click();
   await expect(page.locator('#probability-updates')).toContainText('Evidence updates in this version: 0');
   await expect(page.locator('#probability-summary')).toContainText('Result 50.00%');
+  const revise = page.getByRole('button', { name: 'Change starting shares in a new version' });
+  const comparisonForm = page.locator('#probability-base-form');
+  await revise.click();
+  await expect(comparisonForm).toHaveAttribute('data-parent-id', /[a-f0-9]{32}/);
+  await page.getByRole('button', { name: 'Cancel revision' }).click();
+  await expect(comparisonForm).not.toHaveAttribute('data-parent-id');
+  await revise.click();
+  await expect(comparisonForm).toHaveAttribute('data-parent-id', /[a-f0-9]{32}/);
+  await page.locator('#investigation-form input[name="title"]').fill('Other invented case');
+  await page.locator('#investigation-form button').click();
+  await expect(page.locator('#investigation-select option:checked')).toHaveText('Other invented case');
+  await expect(comparisonForm).not.toHaveAttribute('data-parent-id');
   expect(remoteRequests).toEqual([]);
 });

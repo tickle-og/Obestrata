@@ -257,7 +257,36 @@ def _enum(data, key, choices, default=None):
 def _exists(db, table, inv, identifier):
     row = db.execute(f"SELECT 1 FROM {table} WHERE investigation_id=? AND id=?", (inv, identifier)).fetchone()
     if not row:
-        raise ApiError(404, f"{table[:-1].capitalize()} not found in this investigation")
+        name = {"sources": "Source", "assets": "Asset", "evidence": "Evidence",
+                "hypotheses": "Hypothesis", "asset_imports": "Import"}[table]
+        raise ApiError(404, f"{name} not found in this investigation")
+
+
+DELETION_DEPENDENCIES = {
+    "sources": (("assets", "source_id", "original files"),
+                ("asset_imports", "source_id", "interrupted imports"),
+                ("evidence", "source_id", "evidence entries"),
+                ("geographic_annotation_revisions", "source_id", "map note versions"),
+                ("probability_updates", "source_id", "comparison updates")),
+    "evidence": (("evidence_hypotheses", "evidence_id", "evidence-to-idea connections"),
+                 ("geographic_annotation_revisions", "evidence_id", "map note versions"),
+                 ("probability_updates", "evidence_id", "comparison updates")),
+    "hypotheses": (("evidence_hypotheses", "hypothesis_id", "evidence-to-idea connections"),
+                   ("geographic_annotation_revisions", "hypothesis_id", "map note versions"),
+                   ("probability_scenarios", "hypothesis_id", "comparison versions")),
+    "links": (),
+}
+
+
+def _deletion_checks(kind):
+    return [f"EXISTS (SELECT 1 FROM {table} d WHERE d.investigation_id=r.investigation_id "
+            f"AND d.{column}=r.id) AS blocker_{idx}"
+            for idx, (table, column, _) in enumerate(DELETION_DEPENDENCIES[kind])]
+
+
+def _deletion_blockers(kind, row):
+    return [reason for idx, (_, _, reason) in enumerate(DELETION_DEPENDENCIES[kind])
+            if row.pop(f"blocker_{idx}")]
 
 
 def _investigation(db, inv, active=False):
@@ -655,7 +684,13 @@ class Service:
                 if len(parts) == 3:
                     return dict(db.execute("SELECT * FROM investigations WHERE id=?", (inv,)).fetchone())
                 if len(parts) == 4 and parts[3] in ("sources", "assets", "evidence", "hypotheses"):
-                    return _rows(db, f"SELECT * FROM {parts[3]} WHERE investigation_id=? ORDER BY created_at DESC", (inv,))
+                    kind = parts[3]
+                    fields = ", ".join(["r.*", *_deletion_checks(kind)]) if kind != "assets" else "r.*"
+                    rows = _rows(db, f"SELECT {fields} FROM {kind} r WHERE investigation_id=? ORDER BY created_at DESC", (inv,))
+                    if kind != "assets":
+                        for row in rows:
+                            row["deletion_blockers"] = _deletion_blockers(kind, row)
+                    return rows
                 if len(parts) == 4 and parts[3] == "links":
                     return _rows(db, "SELECT * FROM evidence_hypotheses WHERE investigation_id=? ORDER BY created_at DESC", (inv,))
                 if len(parts) == 4 and parts[3] == "boundaries":
@@ -691,6 +726,9 @@ class Service:
                     rows = _rows(db, "SELECT r.* FROM geographic_annotation_revisions r WHERE r.investigation_id=? AND r.version=(SELECT MAX(version) FROM geographic_annotation_revisions WHERE investigation_id=r.investigation_id AND annotation_id=r.annotation_id) ORDER BY r.created_at DESC,r.rowid DESC", (inv,))
                     for row in rows:
                         row["review_state"] = _annotation_state(db, row["id"])
+                        row["exclusion_offered"] = bool(db.execute(
+                            "SELECT 1 FROM investigation_boundaries WHERE investigation_id=? AND annotation_revision_id=?",
+                            (inv, row["id"])).fetchone())
                         row["geometry_type"] = json.loads(row["geometry_json"])["type"]
                         row.pop("geometry_json")
                     return _revalidation_flags(rows)
@@ -994,7 +1032,12 @@ class Service:
                 evidence_id, hypothesis_id = data.get("evidence_id"), data.get("hypothesis_id")
                 _exists(db, "evidence", inv, evidence_id)
                 _exists(db, "hypotheses", inv, hypothesis_id)
-                db.execute("INSERT INTO evidence_hypotheses VALUES (?,?,?,?,?,?)", (ident, inv, evidence_id, hypothesis_id, _enum(data, "relation", {"supports", "contradicts"}), _now()))
+                inserted = db.execute(
+                    "INSERT INTO evidence_hypotheses VALUES (?,?,?,?,?,?) "
+                    "ON CONFLICT(investigation_id,evidence_id,hypothesis_id) DO NOTHING",
+                    (ident, inv, evidence_id, hypothesis_id, _enum(data, "relation", {"supports", "contradicts"}), _now()))
+                if not inserted.rowcount:
+                    raise ApiError(409, "This evidence-to-idea connection already exists")
             else:
                 raise ApiError(404, "Route not found")
             action, entity_type = {
@@ -1099,18 +1142,14 @@ class Service:
             db.execute("BEGIN IMMEDIATE")
             _investigation(db, inv, active=True)
             table = tables[kind]
-            row = db.execute(f"SELECT * FROM {table} WHERE investigation_id=? AND id=?", (inv, ident)).fetchone()
-            if row is None:
+            fields = ", ".join(["r.*", *_deletion_checks(kind)])
+            found = db.execute(f"SELECT {fields} FROM {table} r WHERE investigation_id=? AND id=?", (inv, ident)).fetchone()
+            if found is None:
                 raise ApiError(404, "Record not found in this investigation")
-            dependencies = {
-                "sources": (("assets", "source_id"), ("asset_imports", "source_id"), ("evidence", "source_id"), ("geographic_annotation_revisions", "source_id"), ("probability_updates", "source_id")),
-                "evidence": (("evidence_hypotheses", "evidence_id"), ("geographic_annotation_revisions", "evidence_id"), ("probability_updates", "evidence_id")),
-                "hypotheses": (("evidence_hypotheses", "hypothesis_id"), ("geographic_annotation_revisions", "hypothesis_id"), ("probability_scenarios", "hypothesis_id")),
-                "links": (),
-            }
-            for related, column in dependencies[kind]:
-                if db.execute(f"SELECT 1 FROM {related} WHERE investigation_id=? AND {column}=?", (inv, ident)).fetchone():
-                    raise ApiError(409, "Remove dependent records first; original assets are retained")
+            row = dict(found)
+            blockers = _deletion_blockers(kind, row)
+            if blockers:
+                raise ApiError(409, "Deletion blocked by " + ", ".join(blockers))
             entity_type = {"sources": "source", "evidence": "evidence", "hypotheses": "hypothesis", "links": "evidence_link"}[kind]
             action = "evidence_unlinked" if kind == "links" else entity_type + "_deleted"
             _history(db, inv, entity_type, ident, action, dict(row), None)
