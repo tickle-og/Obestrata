@@ -3,7 +3,7 @@ type GeoShape = { type: string; coordinates?: unknown; geometries?: GeoShape[] }
 type Boundary = { id: string; version: number; region: string; crs: string; source_label: string; projected_area_m2: number; source_format?: string; available_for_model: boolean };
 type Grid = { id: string; boundary_id: string; resolution_m: number; outside_reserve: number };
 type GridDetail = Grid & { crs: string; region: string; boundary_version: number; projected_bounds: number[]; projected_boundary: GeoShape; boundary_area_m2?: number; eligible_area_m2?: number; region_probability?: number; candidate_cell_upper_bound?: number; model_label: string };
-type Cell = { id: string; projected_geometry: GeoShape; projected_bounds: number[]; centroid_projected: number[]; centroid_lonlat: number[]; nominal_area_m2: number; effective_area_m2: number; prior_probability: number; result_share?: number; outside_reserve: number; status: string };
+type Cell = { id: string; projected_geometry: GeoShape; projected_bounds: number[]; centroid_projected: number[]; centroid_lonlat: number[]; nominal_area_m2: number; effective_area_m2: number; prior_probability: number; starting_share?: number; result_share?: number; outside_result_share?: number; outside_reserve: number; status: string };
 type Model = { id: string; version: number; resolution_m: number; outside_reserve: number; source_label: string };
 type ModelSummary = Model & { regions: { region: string; weight: number; eligible_area_m2: number; probability: number }[] };
 type ReferenceLayer = { id: string; region: string; source_label: string; source_format: string };
@@ -168,6 +168,10 @@ export class GeoWorkspace {
   async showProbabilityModel(modelId: string, geographicModelId: string) {
     const select = get<HTMLSelectElement>('model-select');
     if (!this.models.some(row => row.id === geographicModelId)) throw new Error('The starting map model is unavailable');
+    window.clearTimeout(this.timer);
+    this.generation++;
+    this.cells = []; this.draw();
+    get<HTMLElement>('geo-cell-info').textContent = 'Select a visible square.';
     this.probabilityModelId = modelId; this.probabilityBaseModelId = geographicModelId;
     get<HTMLElement>('map-result-legend').hidden = false;
     select.value = geographicModelId;
@@ -564,9 +568,14 @@ export class GeoWorkspace {
     text(target, `Center: ${cell.centroid_lonlat[1].toFixed(5)}° latitude, ${cell.centroid_lonlat[0].toFixed(5)}° longitude`);
     text(target, `Whole square: ${(cell.nominal_area_m2 / 1_000_000).toPrecision(4)} km²`);
     text(target, `Part inside the area: ${(cell.effective_area_m2 / 1_000_000).toPrecision(4)} km²`);
-    text(target, `Initial area share: ${percent(cell.prior_probability)}`);
-    if (cell.result_share !== undefined) text(target, `Result share under entered assumptions: ${percent(cell.result_share)}`);
-    text(target, `Share left for places outside: ${(cell.outside_reserve * 100).toPrecision(3)}%`);
+    if (cell.starting_share !== undefined && cell.result_share !== undefined && cell.outside_result_share !== undefined) {
+      text(target, `Comparison starting share: ${percent(cell.starting_share)}`);
+      text(target, `Result share under entered assumptions: ${percent(cell.result_share)}`);
+      text(target, `Comparison result outside mapped areas: ${percent(cell.outside_result_share)}`);
+    } else {
+      text(target, `Initial area share: ${percent(cell.prior_probability)}`);
+      text(target, `Share left for places outside: ${percent(cell.outside_reserve)}`);
+    }
     text(target, `Status: not yet investigated. Map notes have not changed this initial estimate.`);
   }
 }

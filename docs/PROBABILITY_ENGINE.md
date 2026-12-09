@@ -31,7 +31,7 @@ For idea `h`, start with idea share `q_h` and location share `r_h,j` for mapped 
 
 The output is a **normalized conditional model result**. It is mathematically Bayesian under the supplied priors and likelihood factors. It is not an empirically calibrated containment probability or a verified chance of finding anything. Review acceptance confirms that a map note was considered; it does not calibrate a likelihood ratio. No automatic ratio is inferred from an evidence kind, source, map color, or subjective grade.
 
-The purple map squares show their result share when a saved comparison is selected. The square inspector shows both the starting share from the geographic model and the result under the comparison's assumptions. The viewport remains limited to 400 candidate squares. A model version with one region still retains an outside bucket.
+The purple map squares show their result share when a saved comparison is selected. The square inspector shows the starting and result shares under the same comparison assumptions. The starting share is the comparison’s regional prior multiplied by the fraction of eligible area covered by the square. Without updates, the two values agree, including at edges and exclusions. The base map inspector still shows the geographic model’s prior. The viewport remains limited to 400 candidate squares. A model version with one region still retains an outside bucket.
 
 ## Validation and limits
 

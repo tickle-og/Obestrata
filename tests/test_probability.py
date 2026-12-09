@@ -77,6 +77,31 @@ class ProbabilityTests(unittest.TestCase):
             operation()
         self.assertEqual(caught.exception.code, status)
 
+    def test_square_starting_shares_use_comparison_priors_with_exclusion(self):
+        primary = self.app.get(self.base + "/boundaries")[0]["id"]
+        hole = {"type": "Polygon", "coordinates": [[[-105.042, 39.712], [-105.024, 39.712],
+                [-105.024, 39.722], [-105.042, 39.722], [-105.042, 39.712]]]}
+        exclusion = self.app.post(self.base + "/boundaries", {
+            "region": "conus", "source_label": "Invented exclusion", "justification": "Synthetic",
+            "uncertainty_m": 0, "geojson": hole})["id"]
+        self.geographic_model = self.app.post(self.base + "/models", {
+            "source_label": "Invented clipped map", "justification": "Synthetic",
+            "resolution_m": 1000, "outside_reserve": 0.1,
+            "regions": [{"region": "conus", "boundary_id": primary, "weight": 1,
+                         "exclusion_ids": [exclusion]}]})["id"]
+        self.scenarios[0]["location_priors"] = {"conus": 0.3, "outside": 0.7}
+        self.scenarios[1]["location_priors"] = {"conus": 0.7, "outside": 0.3}
+        comparison = self.root_model()
+        detail = self.app.get(self.base + f"/models/{self.geographic_model}/regions/conus")
+        x0, y0, x1, y1 = detail["projected_bounds"]
+        squares = self.app.get(self.base + f"/probability-models/{comparison}/regions/conus/cells"
+                               f"?xmin={x0}&ymin={y0}&xmax={x1}&ymax={y1}")
+        self.assertTrue(any(row["effective_area_m2"] < row["nominal_area_m2"] for row in squares))
+        for square in squares:
+            self.assertAlmostEqual(square["starting_share"], square["result_share"], places=12)
+        self.assertAlmostEqual(sum(row["starting_share"] for row in squares), 0.5)
+        self.assertAlmostEqual(sum(row["prior_probability"] for row in squares), 0.9)
+
     def test_exact_outside_update_and_reversible_version(self):
         root = self.root_model()
         root_detail = self.app.get(self.base + f"/probability-models/{root}")

@@ -251,7 +251,11 @@ def cells(db, inv, geographic_model_id, scenarios, updates, geo, region, bounds)
     model = db.execute("SELECT * FROM geographic_models WHERE id=?", (geographic_model_id,)).fetchone()
     part = parts[region]
     rows = geo.model_region_cells(model, part["row"], part["primary"], part["exclusions"], bounds)
+    starting_mass = next(item["starting_share"] for item in summary["regions"] if item["region"] == region)
+    starting_density = starting_mass / part["eligible"].area
     for row in rows:
+        row["starting_share"] = row["effective_area_m2"] * starting_density
+        row["outside_result_share"] = summary["outside"]["result_share"]
         geometry = geo.shape(row["projected_geometry"])
         row["result_share"] = sum(geometry.intersection(piece).area * weight for piece, weight in density[region]) / normalizer
         row["probability_model_meaning"] = summary["meaning"]
