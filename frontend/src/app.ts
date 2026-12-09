@@ -33,8 +33,13 @@ let historyPage = 0;
 let editTarget: { path: string; row: RecordRow; fields: EditField[] } | null = null;
 let busyDepth = 0;
 
+function localFetch(path: string, options: RequestInit = {}) {
+  const headers = new Headers(options.headers);
+  headers.set('X-BME-Token', token);
+  return fetch(path, { ...options, headers });
+}
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, { ...options, headers: { ...(options.headers || {}), 'X-BME-Token': token } });
+  const response = await localFetch(path, options);
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
   return result as T;
@@ -295,7 +300,9 @@ async function refreshWorkspace() {
     button.addEventListener('click', async () => {
       try { const result = await request<{matches:boolean}>(`${base}/assets/${row.id}/verify`); setMessage(result.matches ? 'Saved file matches the original record.' : 'Warning: saved file is missing or has changed.'); }
       catch (error) { showError(error); }
-    }); item.append(button); assetList.append(item);
+    }); item.append(button);
+    action(item, 'Open saved file', () => { void openAsset(`${base}/assets/${row.id}/content`, row); }, true);
+    assetList.append(item);
   }
   if (!assets.length) addText(assetList, 'None yet.', 'small');
   recordList('evidence-list', evidence, record => {
@@ -316,6 +323,40 @@ async function refreshWorkspace() {
   await geography.refresh(inv);
   await probability.refresh(inv);
   } finally { setBusy(false); }
+}
+const assetDialog = el<HTMLDialogElement>('asset-dialog');
+let assetUrl = '';
+assetDialog.addEventListener('close', () => {
+  if (assetUrl) URL.revokeObjectURL(assetUrl);
+  assetUrl = '';
+  el<HTMLElement>('asset-preview').replaceChildren();
+  el<HTMLAnchorElement>('asset-download').removeAttribute('href');
+});
+async function openAsset(path: string, row: Asset) {
+  try {
+    setBusy(true);
+    const response = await localFetch(path);
+    if (!response.ok) throw new Error((await response.json()).error);
+    const bytes = await response.blob();
+    const isImage = row.mime_type === 'image/png' || row.mime_type === 'image/jpeg';
+    const preview = el<HTMLElement>('asset-preview');
+    assetUrl = URL.createObjectURL(isImage ? bytes.slice(0, bytes.size, row.mime_type) : bytes);
+    if (isImage) {
+      const image = document.createElement('img');
+      image.src = assetUrl; image.alt = row.original_filename;
+      image.addEventListener('error', () => addText(preview, 'Image preview unavailable.', 'p'), { once: true });
+      preview.append(image);
+    } else if (row.mime_type === 'text/plain') {
+      const limit = 256 * 1024;
+      addText(preview, await bytes.slice(0, limit).text(), 'pre');
+      if (bytes.size > limit) addText(preview, 'Preview shortened. Download the original to read the full file.', 'p');
+    }
+    el<HTMLElement>('asset-title').textContent = row.original_filename;
+    const download = el<HTMLAnchorElement>('asset-download');
+    download.href = assetUrl; download.download = row.original_filename;
+    assetDialog.showModal();
+  } catch (error) { showError(error); }
+  finally { setBusy(false); }
 }
 function renderAudit() {
   list('audit-list', audit.map(row => `${new Date(row.created_at * 1000).toLocaleString()} · ${row.action} · ${row.entity_type} ${row.entity_id.slice(0, 8)}`));

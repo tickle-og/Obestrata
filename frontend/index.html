@@ -204,6 +204,11 @@
         <article><h2>Previous record versions</h2><p>Earlier descriptions remain here after an edit or removal.</p><div id="history-list"></div><button id="older-history" type="button" hidden>Load older changes</button></article>
       </div></section>
     </section>
+    <dialog id="asset-dialog" aria-labelledby="asset-title">
+      <h2 id="asset-title"></h2>
+      <div id="asset-preview"></div>
+      <div class="actions"><a id="asset-download">Download original</a><form method="dialog"><button>Close</button></form></div>
+    </dialog>
     <dialog id="edit-dialog"><form id="edit-form"><h2 id="edit-title">Edit record</h2><div id="edit-fields"></div><div class="actions"><button type="submit">Save changes</button><button id="cancel-edit" type="button" class="secondary">Cancel</button></div></form></dialog>
     <p id="message" role="status" aria-live="polite"></p>
   </main>

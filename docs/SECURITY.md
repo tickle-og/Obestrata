@@ -6,7 +6,8 @@
 - Data directory outside Git at `/tmp/bme-synthetic-*`, absolute, existing, non-symlinked, mode 0700; database and originals mode 0600.
 - Per-investigation asset folders, backend ownership checks, composite foreign keys.
 - Generated storage filenames; original filenames only stored as metadata; path traversal and symlink checks.
-- 20 MiB upload and 64 KiB JSON limits; bounded streaming and SHA-256 integrity verification.
+- 20 MiB upload and 64 KiB JSON limits, bounded streaming and SHA-256 integrity verification. Original filenames are UTF-8 display metadata and storage paths use generated IDs.
+- Saved content requires the access code and belongs to the requested investigation. The service checks that the original is a regular file of the recorded size and verifies the SHA-256 of the exact bytes it returns. It refuses symbolic links and serves the response as an attachment. The browser can display PNG or JPEG using an image-only blob URL and plain text through a text node. The CSP allows same-origin and blob images. PDF and other formats are downloadable. The preview is not a malware scanner.
 - Atomic schema-version migrations, an import journal, checksummed restart recovery, and a single-instance data-directory lock. Incomplete or mismatched bytes are preserved and reported.
 - Loopback bind; Host and Origin checks; a fresh terminal access code required for every API read and write; no CORS grants; restrictive CSP and local assets. The code is not embedded in served HTML or stored by the browser across reloads.
 - At most four simultaneous HTTP request threads by default, an idle socket read timeout, and an overload response. Limits are validated at startup.

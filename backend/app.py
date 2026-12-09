@@ -15,7 +15,7 @@ import uuid
 from unicodedata import category
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -992,6 +992,28 @@ class Service:
                         "source_sha256": digest, "feature_count": extracted["feature_count"]}
         return _geo_result(import_file)
 
+    def asset_content(self, inv, ident):
+        with db_session(self.root) as db:
+            row = db.execute("SELECT * FROM assets WHERE investigation_id=? AND id=?", (inv, ident)).fetchone()
+            if row is None:
+                raise ApiError(404, "Asset not found in this investigation")
+        try:
+            _, target = _asset_paths(self.root, inv, ident)
+            _no_symlinks(target)
+            fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as original:
+                info = os.fstat(original.fileno())
+                if (not stat.S_ISREG(info.st_mode) or not 1 <= row["size"] <= MAX_ASSET or
+                        info.st_size != row["size"]):
+                    raise ValueError("Invalid original size or file type")
+                # Verify the exact bytes we will serve, with at most one bounded read per request.
+                content = original.read(row["size"] + 1)
+                if len(content) != row["size"] or hashlib.sha256(content).hexdigest() != row["sha256"]:
+                    raise ValueError("Original asset failed verification")
+        except (OSError, ValueError) as exc:
+            raise ApiError(409, "Saved file is missing or has changed") from exc
+        return dict(row), content
+
     def upload(self, inv, source_id, filename, mime, stream, length):
         if not isinstance(length, int) or length < 1 or length > MAX_ASSET:
             raise ApiError(413, "Asset must be between 1 byte and 20 MB")
@@ -1048,9 +1070,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
-    def _send(self, code, body, content_type="application/json"):
+    def _send(self, code, body, content_type="application/json", *, disposition=None):
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode()
         elif isinstance(body, str):
@@ -1058,6 +1080,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if disposition is not None:
+            self.send_header("Content-Disposition", disposition)
         self._security_headers()
         self.end_headers()
         self.wfile.write(body)
@@ -1144,6 +1168,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, (ROOT / "frontend" / "generated" / "probability.js").read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/style.css":
                 self._send(200, (ROOT / "frontend" / "style.css").read_bytes(), "text/css; charset=utf-8")
+            elif (match := re.fullmatch(r"/api/investigations/([^/]+)/assets/([^/]+)/content", path)):
+                asset, content = self.service.asset_content(*match.groups())
+                encoded = quote(asset["original_filename"], safe="")
+                self._send(200, content, "application/octet-stream",
+                           disposition=f"attachment; filename=original; filename*=UTF-8''{encoded}")
             else:
                 self._send(200, self.service.get(self.path))
         except ApiError as exc:

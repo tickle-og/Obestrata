@@ -11,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 
 from backend.app import ApiError, Handler, LimitedHTTPServer, Service, _bounded_int, _single_instance, connect, load_config
 
@@ -397,6 +398,80 @@ class AppTests(unittest.TestCase):
         for name in ("", ".", "..", "../escape", r"folder\file", "x\x00", "x\x7f", "x\x85", "字" * 201):
             with self.subTest(name=name), self.assertRaisesRegex(ApiError, "Unsafe filename"):
                 self.service.upload(inv, source, name, "text/plain", io.BytesIO(b"x"), 1)
+
+    def test_saved_content_integrity_and_isolation(self):
+        inv = self.service.post("/api/investigations", {"title": "Synthetic content"})["id"]
+        other = self.service.post("/api/investigations", {"title": "Other synthetic case"})["id"]
+        base = f"/api/investigations/{inv}"
+        source = self.service.post(base + "/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
+        body = b"Invented text"
+        asset = self.service.upload(inv, source, "fixture.txt", "text/plain", io.BytesIO(body), len(body))["id"]
+        row, content = self.service.asset_content(inv, asset)
+        self.assertEqual(row["original_filename"], "fixture.txt")
+        self.assertEqual(content, body)
+        with self.assertRaises(ApiError) as caught:
+            self.service.asset_content(other, asset)
+        self.assertEqual(caught.exception.code, 404)
+        stored = self.root / "workspaces" / inv / "assets" / (asset + ".blob")
+        for tampered in (b"X" * len(body), b"short"):
+            stored.write_bytes(tampered)
+            with self.assertRaisesRegex(ApiError, "missing or has changed"):
+                self.service.asset_content(inv, asset)
+        sentinel = self.root / "invented-sentinel"
+        sentinel.write_bytes(body)
+        stored.unlink()
+        stored.symlink_to(sentinel)
+        with self.assertRaisesRegex(ApiError, "missing or has changed"):
+            self.service.asset_content(inv, asset)
+
+    def test_saved_content_http_headers(self):
+        service = self.service
+        inv = service.post("/api/investigations", {"title": "Synthetic content"})["id"]
+        other = service.post("/api/investigations", {"title": "Other synthetic case"})["id"]
+        base = f"/api/investigations/{inv}"
+        source = service.post(base + "/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
+        handler = type("TestHandler", (Handler,), {"service": service, "token": "test-token", "port": 0})
+        server = LimitedHTTPServer(("127.0.0.1", 0), handler)
+        handler.port = server.server_port
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def call(method, path, headers, body=None):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port)
+            try:
+                connection.request(method, path, headers=headers, body=body)
+                response = connection.getresponse()
+                return response.status, dict(response.getheaders()), response.read()
+            finally:
+                connection.close()
+
+        token = {"X-BME-Token": "test-token"}
+        name = "café’s 測試.txt"
+        body = b"Invented original"
+        upload = {**token, "Origin": f"http://127.0.0.1:{server.server_port}", "Content-Type": "text/plain",
+                  "X-BME-Source": source, "X-BME-Filename": quote(name, safe="")}
+        status, _, response = call("POST", base + "/assets", upload, body)
+        self.assertEqual(status, 201)
+        ident = json.loads(response)["id"]
+        self.assertEqual(service.get(base + "/assets")[0]["original_filename"], name)
+        route = f"/assets/{ident}/content"
+        self.assertEqual(call("GET", base + route, {})[0], 403)
+        self.assertEqual(call("GET", base + route, {**token, "Origin": "https://outside.invalid"})[0], 403)
+        self.assertEqual(call("GET", f"/api/investigations/{other}" + route, token)[0], 404)
+        status, headers, content = call("GET", base + route, token)
+        self.assertEqual(status, 200)
+        self.assertEqual(content, body)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(headers["Content-Type"], "application/octet-stream")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertIn("img-src 'self' blob:", headers["Content-Security-Policy"])
+        self.assertIn("filename*=UTF-8''" + quote(name, safe=""), headers["Content-Disposition"])
+        for invalid_name in ("%2e%2e", "bad%2Fname", "bad%5Cname", "%0D%0A", "%ff", "%zz"):
+            self.assertEqual(call("POST", base + "/assets", {**upload, "X-BME-Filename": invalid_name}, body)[0], 400)
+        stored = self.root / "workspaces" / inv / "assets" / (ident + ".blob")
+        stored.write_bytes(b"Tampered original")
+        self.assertEqual(call("GET", base + route, token)[0], 409)
 
     def test_upload_validation_and_symlink_escape(self):
         inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]
