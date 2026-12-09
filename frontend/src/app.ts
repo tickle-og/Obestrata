@@ -394,7 +394,7 @@ el<HTMLFormElement>('asset-form').addEventListener('submit', async event => {
   try {
     if (file.size > 20 * 1024 * 1024) throw new Error('File exceeds 20 MB limit');
     setBusy(true);
-    await request(`${base()}/assets`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-BME-Source': field(data, 'source_id'), 'X-BME-Filename': file.name }, body: file });
+    await request(`${base()}/assets`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-BME-Source': field(data, 'source_id'), 'X-BME-Filename': encodeURIComponent(file.name) }, body: file });
     form.reset(); await refreshWorkspace(); setMessage('Original file saved and checked.');
   } catch (error) { showError(error); }
   finally { setBusy(false); }

@@ -385,6 +385,19 @@ class AppTests(unittest.TestCase):
                 with _single_instance(self.root):
                     pass
 
+    def test_display_filenames_round_trip(self):
+        inv = self.service.post("/api/investigations", {"title": "Synthetic filenames"})["id"]
+        base = f"/api/investigations/{inv}"
+        source = self.service.post(base + "/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]
+        accepted = ["Screenshot (1).png", "Map's notes.txt", "café.txt", "page,12.txt",
+                    "Map’s notes.txt", "測試.txt", "100% invented.txt", "字" * 200]
+        for name in accepted:
+            self.service.upload(inv, source, name, "text/plain", io.BytesIO(b"x"), 1)
+        self.assertCountEqual([row["original_filename"] for row in self.service.get(base + "/assets")], accepted)
+        for name in ("", ".", "..", "../escape", r"folder\file", "x\x00", "x\x7f", "x\x85", "字" * 201):
+            with self.subTest(name=name), self.assertRaisesRegex(ApiError, "Unsafe filename"):
+                self.service.upload(inv, source, name, "text/plain", io.BytesIO(b"x"), 1)
+
     def test_upload_validation_and_symlink_escape(self):
         inv = self.service.post("/api/investigations", {"title": "Synthetic case"})["id"]
         src = self.service.post(f"/api/investigations/{inv}/sources", {"title": "Invented", "acquisition_method": "Created"})["id"]

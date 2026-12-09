@@ -12,6 +12,7 @@ import stat
 import threading
 import time
 import uuid
+from unicodedata import category
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -994,7 +995,8 @@ class Service:
     def upload(self, inv, source_id, filename, mime, stream, length):
         if not isinstance(length, int) or length < 1 or length > MAX_ASSET:
             raise ApiError(413, "Asset must be between 1 byte and 20 MB")
-        if not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,199}", filename) or filename in (".", ".."):
+        if (not isinstance(filename, str) or not 1 <= len(filename) <= 200 or
+                filename in (".", "..") or any(char in "/\\" or category(char) in {"Cc", "Cs"} for char in filename)):
             raise ApiError(400, "Unsafe filename")
         if mime not in ("text/plain", "application/pdf", "image/png", "image/jpeg", "application/octet-stream"):
             raise ApiError(400, "Unsupported MIME type")
@@ -1091,7 +1093,15 @@ class Handler(BaseHTTPRequestHandler):
                         length = int(self.headers.get("Content-Length", "-1"))
                     except ValueError:
                         raise ApiError(400, "Invalid content length")
-                    result = self.service.upload(parts[2], self.headers.get("X-BME-Source", ""), self.headers.get("X-BME-Filename", ""), self.headers.get("Content-Type", ""), self.rfile, length)
+                    encoded_name = self.headers.get("X-BME-Filename", "")
+                    try:
+                        if not encoded_name.isascii() or re.search(r"%(?![0-9a-fA-F]{2})", encoded_name):
+                            raise ValueError("Invalid filename encoding")
+                        filename = unquote(encoded_name, errors="strict")
+                    except ValueError as exc:
+                        raise ApiError(400, "Unsafe filename") from exc
+                    result = self.service.upload(parts[2], self.headers.get("X-BME-Source", ""),
+                                                 filename, self.headers.get("Content-Type", ""), self.rfile, length)
                 elif self.command == "POST" and path.startswith("/api/investigations/") and path.endswith("/geopackage"):
                     parts = path.strip("/").split("/")
                     if len(parts) != 4 or self.headers.get("Content-Type") not in ("application/geopackage+sqlite3", "application/octet-stream"):
