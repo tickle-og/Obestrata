@@ -18,11 +18,15 @@ One Python service serves the TypeScript UI and SQLite API on loopback. Schema v
 
 The full backend suite and browser test used local sandbox permission for loopback and isolated GnuPG operations. Runtime Python packages remain only in ignored `.venv`; no global or Windows configuration was changed.
 
+## 2026-12-09 correctness update
+
+The workspace accepts ordinary Unicode display filenames, opens verified originals, shows comparison-derived starting shares in the square inspector, and draws a first area from a local regional extent. Geographic engine upgrades can create new versions with provenance and area differences. The interface shows server-calculated deletion blockers, preserves map-note review drafts during refresh, and asks before saving a duplicate already in the investigation. Schema version 8 remains in use.
+
 ## Limits and next work
 
 A single boundary still belongs to one region, while a combined model can include both. The boundary guard boxes are coarse. User-supplied offline reference geometry is visual context, not a verified terrain, land ownership, or safety basemap. The GeoPackage path is a small 2D vector subset and records a source hash without keeping the uploaded original bytes. Manually drawn exclusions, starting shares, and likelihood ratios are explicit assumptions. There is no empirical calibration, automatic dependency detection, GIS job, candidate ranking, or agent. The access code does not identify individual reviewers.
 
-The next implementation milestone is the [local GIS and imagery pipeline](ROADMAP.md): approved local datasets, bounded spatial queries, georeferencing, and windowed imagery work. The live SQLite database, map notes, probability models, boundaries, reference layers, and original assets remain unencrypted. Same-user process isolation, enforceable outbound isolation, operational backup restore on another machine, and safe real-data handling still need work. Do not ingest confidential research before the real-data gate is implemented, verified, and explicitly authorized by the owner. See [security](SECURITY.md).
+The current review stops after the Phase 1 correctness fixes. Later probability, map, layout, and workflow plans await owner direction. The [real-data readiness proposal](SECURITY.md#proposal-for-real-data-readiness) covers storage, encryption, outbound isolation, file handling, and a second-machine restore. The live SQLite database, map notes, probability models, boundaries, reference layers, and original assets remain unencrypted. Same-user process isolation, enforceable outbound isolation, operational backup restore on another machine, and safe real-data handling still need work. Do not ingest confidential research before the real-data gate is implemented, verified, and explicitly authorized by the owner. See [security](SECURITY.md).
 
 ## Resume commands (WSL Bash)
 
