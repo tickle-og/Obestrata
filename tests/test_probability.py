@@ -4,6 +4,7 @@ import math
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from backend.app import ApiError, Service
 
@@ -101,6 +102,26 @@ class ProbabilityTests(unittest.TestCase):
             self.assertAlmostEqual(square["starting_share"], square["result_share"], places=12)
         self.assertAlmostEqual(sum(row["starting_share"] for row in squares), 0.5)
         self.assertAlmostEqual(sum(row["prior_probability"] for row in squares), 0.9)
+
+    def test_engine_revalidation_creates_linked_current_versions_atomically(self):
+        from backend import geography
+        model = self.root_model([self.outside_update()])
+        path = self.base + f"/probability-models/{model}"
+        old = self.app.get(path)
+        boundary = self.app.get(self.base + "/boundaries")[0]
+        with patch.object(geography, "ENGINE_VERSION", "synthetic-new-engine"):
+            self.assert_status(409, lambda: self.app.get(path))
+            self.assertTrue(self.app.get(self.base + "/probability-models")[0]["needs_revalidation"])
+            result = self.app.post(path + "/revalidate", {})
+            self.assertAlmostEqual(result["areas"][0]["difference_m2"], 0)
+            new = self.app.get(self.base + f"/probability-models/{result['id']}")
+            self.assertEqual(new["model"]["parent_id"], model)
+            self.assertNotEqual(new["model"]["geographic_model_id"], self.geographic_model)
+            self.assertEqual(new["summary"], old["summary"])
+            self.assert_status(409, lambda: self.app.get(path))
+            self.assert_status(409, lambda: self.app.post(path + "/revalidate", {}))
+            self.assertIn(boundary["id"], [row["id"] for row in self.app.get(self.base + "/boundaries")])
+        self.assertEqual(self.app.get(path), old)
 
     def test_exact_outside_update_and_reversible_version(self):
         root = self.root_model()

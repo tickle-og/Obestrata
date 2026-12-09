@@ -1,12 +1,13 @@
 type Request = <T>(path: string, options?: RequestInit) => Promise<T>;
 type GeoShape = { type: string; coordinates?: unknown; geometries?: GeoShape[] };
-type Boundary = { id: string; version: number; region: string; crs: string; source_label: string; projected_area_m2: number; source_format?: string; available_for_model: boolean };
-type Grid = { id: string; boundary_id: string; resolution_m: number; outside_reserve: number };
+type UpgradeStatus = { needs_revalidation: boolean };
+type Boundary = UpgradeStatus & { id: string; version: number; region: string; crs: string; source_label: string; projected_area_m2: number; source_format?: string; available_for_model: boolean };
+type Grid = UpgradeStatus & { id: string; boundary_id: string; resolution_m: number; outside_reserve: number };
 type GridDetail = Grid & { crs: string; region: string; boundary_version: number; projected_bounds: number[]; projected_boundary: GeoShape; boundary_area_m2?: number; eligible_area_m2?: number; region_probability?: number; candidate_cell_upper_bound?: number; model_label: string };
 type Cell = { id: string; projected_geometry: GeoShape; projected_bounds: number[]; centroid_projected: number[]; centroid_lonlat: number[]; nominal_area_m2: number; effective_area_m2: number; prior_probability: number; starting_share?: number; result_share?: number; outside_result_share?: number; outside_reserve: number; status: string };
-type Model = { id: string; version: number; resolution_m: number; outside_reserve: number; source_label: string };
+type Model = UpgradeStatus & { id: string; version: number; resolution_m: number; outside_reserve: number; source_label: string };
 type ModelSummary = Model & { regions: { region: string; weight: number; eligible_area_m2: number; probability: number }[] };
-type ReferenceLayer = { id: string; region: string; source_label: string; source_format: string };
+type ReferenceLayer = UpgradeStatus & { id: string; region: string; source_label: string; source_format: string };
 type ReferenceDetail = ReferenceLayer & { crs: string; projected_geometry: GeoShape };
 type View = [number, number, number, number];
 type DrawingExtent = Pick<GridDetail, 'projected_bounds' | 'projected_boundary'>;
@@ -28,6 +29,24 @@ function pathFor(shape: GeoShape): string {
 function percent(value: number): string {
   const amount = value * 100;
   return amount > 0 && amount < 0.0001 ? `${amount.toExponential(2)}%` : `${amount.toPrecision(4)}%`;
+}
+
+type Revalidated = { id: string; boundary_id?: string; areas: { region: string; previous_m2: number; current_m2: number; difference_m2: number }[] };
+
+export async function revalidateGeography(request: Request, recordPath: string) {
+  if (!window.confirm('Create a version using the current geographic engine? The original version will be retained.')) return null;
+  return request<Revalidated>(`${recordPath}/revalidate`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  });
+}
+
+export function revalidationMessage(result: Revalidated) {
+  const formatter = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 7 });
+  const areas = result.areas.map(area => {
+    const region = area.region === 'conus' ? 'Lower 48 states' : 'Alaska';
+    return `${region}: ${formatter.format(area.previous_m2)} → ${formatter.format(area.current_m2)} m² (change ${formatter.format(area.difference_m2)} m²)`;
+  });
+  return ['Re-validated version saved.', ...areas].join(' ');
 }
 
 export class GeoWorkspace {
@@ -97,6 +116,16 @@ export class GeoWorkspace {
     get<HTMLButtonElement>('geo-zoom-in').addEventListener('click', () => this.zoom(0.5));
     get<HTMLButtonElement>('geo-zoom-out').addEventListener('click', () => this.zoom(2));
     get<HTMLButtonElement>('geo-fit').addEventListener('click', () => this.fit());
+    for (const [selectId, buttonId, kind] of [
+      ['boundary-select', 'revalidate-boundary', 'boundaries'],
+      ['grid-select', 'revalidate-grid', 'grids'],
+      ['model-select', 'revalidate-model', 'models'],
+      ['reference-select', 'revalidate-reference', 'reference-layers'],
+    ]) {
+      const select = get<HTMLSelectElement>(selectId);
+      select.addEventListener('change', () => this.updateRevalidationControls());
+      get<HTMLButtonElement>(buttonId).addEventListener('click', () => { void this.revalidate(kind, select.value); });
+    }
     const map = get<SVGSVGElement>('geo-map');
     map.addEventListener('click', event => {
       if (!this.drawing || !this.view) return;
@@ -157,6 +186,7 @@ export class GeoWorkspace {
     this.fillModels(previousModel);
     this.fillLayers(previousLayer);
     if (chooseModel) gridSelect.value = '';
+    this.updateRevalidationControls();
     await this.loadGrid();
   }
 
@@ -191,6 +221,35 @@ export class GeoWorkspace {
     await this.loadGrid();
     this.scheduleCells();
     this.message('Showing conditional result on the map. Select a square to compare starting and result shares.');
+  }
+
+  private updateRevalidationControls() {
+    const fields: readonly (readonly [string, string, readonly (UpgradeStatus & { id: string })[]])[] = [
+      ['boundary-select', 'revalidate-boundary', this.boundaries],
+      ['grid-select', 'revalidate-grid', this.grids],
+      ['model-select', 'revalidate-model', this.models],
+      ['reference-select', 'revalidate-reference', this.layers],
+    ] as const;
+    for (const [selectId, buttonId, rows] of fields) {
+      const id = get<HTMLSelectElement>(selectId).value;
+      get<HTMLButtonElement>(buttonId).hidden = !rows.find(row => row.id === id)?.needs_revalidation;
+    }
+  }
+
+  private async revalidate(kind: string, id: string) {
+    if (!id) return;
+    const inv = this.activeInvestigation();
+    try {
+      this.busy(true);
+      const result = await revalidateGeography(this.request, `/api/investigations/${inv}/${kind}/${id}`);
+      if (!result) return;
+      await this.refresh(inv, result.boundary_id || (kind === 'boundaries' ? result.id : ''),
+        kind === 'grids' ? result.id : '', kind === 'models' ? result.id : '',
+        kind === 'reference-layers' ? result.id : '');
+      if (kind === 'models') window.dispatchEvent(new Event('bme:map-models-changed'));
+      this.message(revalidationMessage(result));
+    } catch (error) { this.message(error instanceof Error ? error.message : 'Re-validation failed'); }
+    finally { this.busy(false); }
   }
 
   private fillBoundaries(preferred: string) {
@@ -453,9 +512,10 @@ export class GeoWorkspace {
     get<HTMLSelectElement>('model-region').replaceChildren();
     const gridId = get<HTMLSelectElement>('grid-select').value;
     const inv = this.activeInvestigation();
-    if (!gridId || !inv) {
+    const needsRevalidation = this.grids.find(row => row.id === gridId)?.needs_revalidation;
+    if (!gridId || !inv || needsRevalidation) {
       this.detail = null; this.reference = null; this.cells = []; this.view = null; this.draw();
-      get<HTMLElement>('geo-map-note').textContent = this.boundaries.length ? 'Choose an area and make or select an initial map.' : 'Add an invented example area to begin.';
+      get<HTMLElement>('geo-map-note').textContent = needsRevalidation ? 'Re-validate this initial map to use the current geographic engine.' : this.boundaries.length ? 'Choose an area and make or select an initial map.' : 'Add an invented example area to begin.';
       return;
     }
     const priorGrid = this.detail?.id;
@@ -469,6 +529,13 @@ export class GeoWorkspace {
 
   private async loadModel(modelId: string) {
     const inv = this.activeInvestigation();
+    if (this.models.find(row => row.id === modelId)?.needs_revalidation) {
+      this.detail = null; this.reference = null; this.cells = []; this.view = null; this.generation++;
+      get<HTMLSelectElement>('model-region').replaceChildren();
+      get<HTMLElement>('geo-model-summary').textContent = 'Re-validate this map model to use the current geographic engine.';
+      get<HTMLElement>('geo-map-note').textContent = 'No map for this version under the current engine.';
+      this.draw(); return;
+    }
     const summary = await this.request<ModelSummary>(`/api/investigations/${inv}/models/${modelId}`);
     if (this.activeInvestigation() !== inv || get<HTMLSelectElement>('model-select').value !== modelId) return;
     const select = get<HTMLSelectElement>('model-region');
@@ -495,7 +562,7 @@ export class GeoWorkspace {
   private async loadReference() {
     const id = get<HTMLSelectElement>('reference-select').value;
     const row = this.layers.find(item => item.id === id);
-    if (!row || !this.detail || row.region !== this.detail.region) {
+    if (!row || row.needs_revalidation || !this.detail || row.region !== this.detail.region) {
       this.reference = null; this.draw(); return;
     }
     const inv = this.activeInvestigation();

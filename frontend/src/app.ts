@@ -1,4 +1,4 @@
-import { GeoWorkspace } from './geo.js';
+import { GeoWorkspace, revalidateGeography } from './geo.js';
 import { ProbabilityWorkspace } from './probability.js';
 
 type RecordRow = { id: string; [key: string]: unknown };
@@ -8,7 +8,7 @@ type Asset = RecordRow & { original_filename: string; mime_type: string; sha256:
 type Evidence = RecordRow & { title: string; classification: string; kind: string; provenance_note: string; source_id: string; asset_id: string };
 type Hypothesis = RecordRow & { statement: string; test_criteria: string };
 type Link = RecordRow & { evidence_id: string; hypothesis_id: string; relation: string };
-type Annotation = RecordRow & { annotation_id: string; version: number; region: string; title: string; note: string; correlation_note: string; kind: string; proposed_effect: string; source_id: string; evidence_id: string | null; hypothesis_id: string | null; review_state: string };
+type Annotation = RecordRow & { annotation_id: string; version: number; region: string; title: string; note: string; correlation_note: string; kind: string; proposed_effect: string; source_id: string; evidence_id: string | null; hypothesis_id: string | null; review_state: string; needs_revalidation: boolean };
 type AnnotationDetail = { latest: Annotation & { geometry_json: string }; review_state: string; projected_geometry: { type: string; coordinates?: unknown }; revisions: Annotation[]; reviews: { decision: string; note: string; created_at: number }[] };
 type ImportRow = RecordRow & { original_filename: string; size: number; sha256: string | null; latest_review: { decision: string; note: string } | null };
 type AuditRow = RecordRow & { action: string; entity_type: string; entity_id: string; created_at: number };
@@ -201,6 +201,19 @@ function renderAnnotations() {
     addText(item, `Source: ${sources.find(source => source.id === row.source_id)?.title || 'Unknown'}${row.evidence_id ? ' · Linked to evidence' : ''}${row.hypothesis_id ? ' · Linked to an idea' : ''}`, 'small');
     if (row.proposed_effect === 'exclude') addText(item, 'Proposes leaving this area out of a future model. It has no effect until reviewed and selected in a new model.', 'small');
     const controls = document.createElement('div'); controls.className = 'actions';
+    if (row.needs_revalidation) {
+      action(controls, 'Re-validate map note', async () => {
+        try {
+          setBusy(true);
+          const result = await revalidateGeography(request, `${base()}/annotations/${row.annotation_id}`);
+          if (!result) return;
+          await refreshWorkspace();
+          setMessage('Re-validated map note saved. Review its new version before using it.');
+        } catch (error) { showError(error); } finally { setBusy(false); }
+      });
+      item.append(controls); target.append(item);
+      continue;
+    }
     action(controls, 'Show on map', async () => {
       try {
         const detail = await request<AnnotationDetail>(`${base()}/annotations/${row.annotation_id}`);

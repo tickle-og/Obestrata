@@ -69,12 +69,14 @@
               <button>Save area</button>
             </form>
             <label>Saved area<select id="boundary-select"><option value="">Choose an area</option></select></label>
+            <button id="revalidate-boundary" type="button" class="secondary" hidden>Re-validate area</button>
             <form id="grid-form">
               <label>Cell side length<select name="resolution_m"><option value="1000">1 km · 1 km²</option><option value="10000">10 km · 100 km²</option><option value="250">250 m</option><option value="100">100 m</option><option value="20">20 m</option></select></label>
               <label>Share left for places outside this area<input name="outside_reserve" type="number" min="0" max="0.99" step="0.01" value="0.10" required></label>
               <button>Make an initial map</button>
             </form>
             <label>Saved initial map<select id="grid-select"><option value="">Choose a map</option></select></label>
+            <button id="revalidate-grid" type="button" class="secondary" hidden>Re-validate initial map</button>
             <details><summary>Combine areas into a new map model</summary>
               <p>Select one primary boundary per region. Exclusions subtract area; a new model is an immutable alternative. Weights must total 1 across selected regions.</p>
               <form id="model-form">
@@ -92,6 +94,7 @@
               </form>
             </details>
             <label>Saved map model<select id="model-select"><option value="">Use one area map</option></select></label>
+            <button id="revalidate-model" type="button" class="secondary" hidden>Re-validate map model</button>
             <label>Part to view<select id="model-region"><option value="">Choose a part</option></select></label>
             <p id="geo-model-summary">No combined model selected.</p>
             <details><summary>Add a background line or area</summary>
@@ -105,6 +108,7 @@
               </form>
             </details>
             <label>Background layer<select id="reference-select"><option value="">No background layer</option></select></label>
+            <button id="revalidate-reference" type="button" class="secondary" hidden>Re-validate background layer</button>
             <details><summary>Import a GeoPackage file (advanced)</summary>
               <p>One 2D feature table, up to 100 features and 2 MiB. The extracted geometry and source hash are saved locally.</p>
               <form id="geopackage-form">

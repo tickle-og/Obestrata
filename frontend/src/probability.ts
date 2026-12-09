@@ -1,3 +1,5 @@
+import { revalidateGeography, revalidationMessage } from './geo.js';
+
 type Request = <T>(path: string, options?: RequestInit) => Promise<T>;
 type Row = { id: string; [key: string]: unknown };
 type Hypothesis = Row & { statement: string };
@@ -8,7 +10,7 @@ type GeoSummary = { regions: { region: string; probability: number }[]; outside_
 type Scenario = { hypothesis_id: string; prior_weight: number; location_priors: Record<string, number> };
 type Update = Row & { evidence_id: string; source_id: string; target: string; annotation_revision_id: string | null; dependency_group: string; independence_note: string; likelihoods: Record<string, number> };
 type Summary = { hypotheses: { hypothesis_id: string; starting_share: number; result_share: number }[]; regions: { region: string; starting_share: number; result_share: number }[]; outside: { starting_share: number; result_share: number }; update_count: number; meaning: string };
-type ModelList = Row & { version: number; parent_id: string | null; geographic_model_id: string; title: string };
+type ModelList = Row & { needs_revalidation: boolean; version: number; parent_id: string | null; geographic_model_id: string; title: string };
 type ModelDetail = { model: ModelList; scenarios: Scenario[]; updates: Update[]; summary: Summary };
 type Sensitivity = { full: Summary; without_updates: Summary; leave_one_out: { update_id: string; evidence_id: string; hypotheses: Summary['hypotheses']; regions: Summary['regions']; outside: Summary['outside'] }[] };
 
@@ -165,7 +167,25 @@ export class ProbabilityWorkspace {
     summaryTarget.replaceChildren();
     get<HTMLElement>('probability-updates').replaceChildren();
     get<HTMLElement>('probability-sensitivity').replaceChildren();
-    get<HTMLFormElement>('probability-update-form').hidden = !id;
+    const selected = this.models.find(row => row.id === id);
+    get<HTMLFormElement>('probability-update-form').hidden = !id || Boolean(selected?.needs_revalidation);
+    if (selected?.needs_revalidation) {
+      this.detail = null;
+      addText(summaryTarget, 'Re-validate this comparison to recompute it under the current geographic engine.', 'p');
+      const button = document.createElement('button');
+      button.type = 'button'; button.textContent = 'Re-validate comparison';
+      button.addEventListener('click', async () => {
+        try {
+          this.busy(true);
+          const result = await revalidateGeography(this.request, `${this.base()}/probability-models/${id}`);
+          if (!result) return;
+          await this.refresh(this.activeInvestigation(), result.id);
+          this.message(revalidationMessage(result));
+        } catch (error) { this.showError(error); } finally { this.busy(false); }
+      });
+      summaryTarget.append(button);
+      return;
+    }
     if (!id) { this.detail = null; addText(summaryTarget, 'Save a starting version, then choose it here.', 'small'); return; }
     try {
       const [detail, sensitivity] = await Promise.all([

@@ -427,6 +427,155 @@ def _save_probability_snapshot(db, inv, geographic_model_id, title, reason, scen
     return {"id": model_id, "version": version, "parent_id": parent_id}
 
 
+REVALIDATABLE = {
+    "boundaries": "investigation_boundaries",
+    "grids": "geographic_grids",
+    "models": "geographic_models",
+    "annotations": "geographic_annotation_revisions",
+    "reference-layers": "geographic_reference_layers",
+    "probability-models": "probability_models",
+}
+
+
+def _revalidation_flags(rows):
+    if rows:
+        try:
+            engine = _geo().ENGINE_VERSION
+        except ApiError as exc:
+            if exc.code != 503:
+                raise
+            engine = None
+        for row in rows:
+            row["needs_revalidation"] = engine is not None and row["engine_version"] != engine
+    return rows
+
+
+def _area_change(region, old, new):
+    return {"region": region, "previous_m2": old, "current_m2": new, "difference_m2": new - old}
+
+
+def _current_reviewed_revision(db, inv, revision_id, geo):
+    original = db.execute("SELECT * FROM geographic_annotation_revisions WHERE investigation_id=? AND id=?",
+                          (inv, revision_id)).fetchone()
+    current = _annotation_revision(db, inv, original["annotation_id"])
+    fields = ("region", "source_id", "evidence_id", "hypothesis_id", "kind", "proposed_effect",
+              "note", "correlation_note")
+    if (current["engine_version"] != geo.ENGINE_VERSION or _annotation_state(db, current["id"]) != "accept" or
+            any(original[key] != current[key] for key in fields) or
+            json.loads(original["geometry_json"]) != json.loads(current["geometry_json"])):
+        raise ApiError(409, "Re-validate and accept the unchanged map note first. For an edited note, create a new model manually.")
+    return current
+
+
+def _revalidate(db, inv, kind, ident, probability, geo, *, dependency=False):
+    table = REVALIDATABLE[kind]
+    old = (_annotation_revision(db, inv, ident) if kind == "annotations" else
+           db.execute(f"SELECT * FROM {table} WHERE investigation_id=? AND id=?", (inv, ident)).fetchone())
+    if old is None:
+        raise ApiError(404, "Geographic record not found in this investigation")
+    if old["engine_version"] == geo.ENGINE_VERSION:
+        if dependency:
+            return {"id": ident, "areas": []}
+        raise ApiError(409, "This record already uses the current geographic engine")
+    previous = db.execute(
+        "SELECT after_json FROM record_history WHERE investigation_id=? AND entity_type=? "
+        "AND action='geography_revalidated' AND json_extract(before_json,'$.id')=? "
+        "AND json_extract(after_json,'$.engine_version')=? ORDER BY rowid DESC LIMIT 1",
+        (inv, table, old["id"], geo.ENGINE_VERSION)).fetchone()
+    if previous:
+        if dependency:
+            return json.loads(previous["after_json"])
+        raise ApiError(409, "A re-validated version already exists. Select the newer record.")
+
+    def current_boundary(boundary):
+        if boundary["annotation_revision_id"]:
+            revision = _current_reviewed_revision(db, inv, boundary["annotation_revision_id"], geo)
+            offered = db.execute("SELECT * FROM investigation_boundaries WHERE investigation_id=? "
+                                 "AND annotation_revision_id=? AND engine_version=?",
+                                 (inv, revision["id"], geo.ENGINE_VERSION)).fetchone()
+            if offered is None:
+                raise ApiError(409, "Offer the newly accepted map note as a model exclusion first")
+            return offered
+        result = _revalidate(db, inv, "boundaries", boundary["id"], probability, geo, dependency=True)
+        return db.execute("SELECT * FROM investigation_boundaries WHERE investigation_id=? AND id=?",
+                          (inv, result["id"])).fetchone()
+
+    areas = []
+    if kind == "boundaries":
+        if old["annotation_revision_id"]:
+            boundary = current_boundary(old)
+            result = {"id": boundary["id"], "version": boundary["version"]}
+            area = boundary["projected_area_m2"]
+        else:
+            geometry, crs, area = geo.validate_boundary(json.loads(old["geometry_json"]), old["region"])
+            result = _save_boundary(db, inv, geo, dict(old), geometry, crs, area, old["source_format"],
+                                    old["source_sha256"], old["source_table"])
+        areas.append(_area_change(old["region"], old["projected_area_m2"], area))
+    elif kind == "grids":
+        original = db.execute("SELECT * FROM investigation_boundaries WHERE investigation_id=? AND id=?",
+                              (inv, old["boundary_id"])).fetchone()
+        boundary = current_boundary(original)
+        result = {"id": _id(), "boundary_id": boundary["id"]}
+        db.execute("INSERT INTO geographic_grids VALUES (?,?,?,?,?,?,?)",
+                   (result["id"], inv, boundary["id"], old["resolution_m"], old["outside_reserve"],
+                    geo.ENGINE_VERSION, _now()))
+        areas.append(_area_change(boundary["region"], original["projected_area_m2"], boundary["projected_area_m2"]))
+    elif kind == "models":
+        version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM geographic_models WHERE investigation_id=?",
+                             (inv,)).fetchone()[0]
+        result = {"id": _id(), "version": version}
+        db.execute("INSERT INTO geographic_models VALUES (?,?,?,?,?,?,?,?,?)",
+                   (result["id"], inv, version, old["resolution_m"], old["outside_reserve"], old["source_label"],
+                    old["justification"], geo.ENGINE_VERSION, _now()))
+        regions = db.execute("SELECT region FROM geographic_model_regions WHERE investigation_id=? AND model_id=? ORDER BY region",
+                             (inv, ident)).fetchall()
+        for (region,) in regions:
+            _, region_row, original, original_cuts = _model_region_rows(db, inv, ident, region)
+            primary = current_boundary(original)
+            exclusions = [current_boundary(cut) for cut in original_cuts]
+            area = geo.eligible_geometry(primary, exclusions).area
+            db.execute("INSERT INTO geographic_model_regions VALUES (?,?,?,?,?,?)",
+                       (result["id"], inv, region, primary["id"], region_row["weight"], area))
+            for cut in exclusions:
+                db.execute("INSERT INTO geographic_model_exclusions VALUES (?,?,?,?)",
+                           (result["id"], inv, region, cut["id"]))
+            areas.append(_area_change(region, region_row["eligible_area_m2"], area))
+    elif kind == "annotations":
+        geometry = geo.validate_annotation(json.loads(old["geometry_json"]), old["region"], old["proposed_effect"])
+        revision_id, version = _id(), old["version"] + 1
+        db.execute("INSERT INTO geographic_annotation_revisions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (revision_id, inv, ident, version, old["region"], old["title"], old["note"], old["kind"],
+                    old["proposed_effect"], geometry, old["correlation_note"], old["source_id"], old["evidence_id"],
+                    old["hypothesis_id"], geo.ENGINE_VERSION, _now()))
+        result = {"id": ident, "revision_id": revision_id, "version": version, "review_state": "unreviewed"}
+    elif kind == "reference-layers":
+        raw = json.loads(old["geometry_json"])
+        if raw["type"] == "GeometryCollection":
+            raw = {"type": "FeatureCollection",
+                   "features": [{"type": "Feature", "geometry": item} for item in raw["geometries"]]}
+        geometry, _ = geo.validate_reference_layer(raw, old["region"])
+        result = _save_reference_layer(db, inv, geo, dict(old), geometry, old["source_format"],
+                                       old["source_sha256"], old["source_table"])
+    else:
+        _, scenarios, updates = _probability_snapshot(db, inv, ident)
+        geographic = _revalidate(db, inv, "models", old["geographic_model_id"], probability, geo, dependency=True)
+        for update in updates:
+            if update["target"] == "area":
+                revision = _current_reviewed_revision(db, inv, update["annotation_revision_id"], geo)
+                update["annotation_revision_id"] = revision["id"]
+        scenarios = probability.prepare_scenarios(db, inv, geographic["id"], scenarios, geo)
+        updates = probability.prepare_updates(db, inv, scenarios, updates, geo)
+        result = _save_probability_snapshot(db, inv, geographic["id"], old["title"],
+                                            "Re-validated after geographic engine upgrade",
+                                            scenarios, updates, geo, probability, ident)
+        areas = geographic["areas"]
+    result.update(areas=areas, engine_version=geo.ENGINE_VERSION)
+    _history(db, inv, table, result.get("revision_id", result["id"]), "geography_revalidated",
+             {"id": old["id"], "engine_version": old["engine_version"]}, result)
+    _audit(db, inv, "geography_revalidated", table, result.get("revision_id", result["id"]))
+    return result
+
+
 def _viewport_bounds(query_string):
     query = parse_qs(query_string, keep_blank_values=True)
     if set(query) != {"xmin", "ymin", "xmax", "ymax"} or any(len(values) != 1 or len(values[0]) > 32 for values in query.values()):
@@ -510,16 +659,16 @@ class Service:
                 if len(parts) == 4 and parts[3] == "links":
                     return _rows(db, "SELECT * FROM evidence_hypotheses WHERE investigation_id=? ORDER BY created_at DESC", (inv,))
                 if len(parts) == 4 and parts[3] == "boundaries":
-                    rows = _rows(db, "SELECT id,investigation_id,version,region,crs,source_label,justification,uncertainty_m,projected_area_m2,source_format,source_sha256,source_table,annotation_revision_id,created_at FROM investigation_boundaries WHERE investigation_id=? ORDER BY version DESC", (inv,))
+                    rows = _rows(db, "SELECT id,investigation_id,version,region,crs,source_label,justification,uncertainty_m,projected_area_m2,source_format,source_sha256,source_table,annotation_revision_id,engine_version,created_at FROM investigation_boundaries WHERE investigation_id=? ORDER BY version DESC", (inv,))
                     for row in rows:
                         row["available_for_model"] = _reviewed_boundary_available(db, row)
-                    return rows
+                    return _revalidation_flags(rows)
                 if len(parts) == 4 and parts[3] == "grids":
-                    return _rows(db, "SELECT * FROM geographic_grids WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC", (inv,))
+                    return _revalidation_flags(_rows(db, "SELECT * FROM geographic_grids WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC", (inv,)))
                 if len(parts) == 4 and parts[3] == "models":
-                    return _rows(db, "SELECT id,investigation_id,version,resolution_m,outside_reserve,source_label,justification,created_at FROM geographic_models WHERE investigation_id=? ORDER BY version DESC", (inv,))
+                    return _revalidation_flags(_rows(db, "SELECT id,investigation_id,version,resolution_m,outside_reserve,source_label,justification,engine_version,created_at FROM geographic_models WHERE investigation_id=? ORDER BY version DESC", (inv,)))
                 if len(parts) == 4 and parts[3] == "probability-models":
-                    return _rows(db, "SELECT id,investigation_id,version,parent_id,geographic_model_id,title,reason,created_at FROM probability_models WHERE investigation_id=? ORDER BY version DESC", (inv,))
+                    return _revalidation_flags(_rows(db, "SELECT id,investigation_id,version,parent_id,geographic_model_id,title,reason,engine_version,created_at FROM probability_models WHERE investigation_id=? ORDER BY version DESC", (inv,)))
                 if len(parts) >= 5 and parts[3] == "probability-models":
                     model, scenarios, updates = _probability_snapshot(db, inv, parts[4])
                     if model["engine_version"] != _geo().ENGINE_VERSION:
@@ -537,14 +686,14 @@ class Service:
                         return _probability_result(lambda probability, geo: probability.cells(
                             db, inv, model["geographic_model_id"], scenarios, updates, geo, parts[6], bounds))
                 if len(parts) == 4 and parts[3] == "reference-layers":
-                    return _rows(db, "SELECT id,investigation_id,region,source_label,source_format,source_sha256,source_table,created_at FROM geographic_reference_layers WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC", (inv,))
+                    return _revalidation_flags(_rows(db, "SELECT id,investigation_id,region,source_label,source_format,source_sha256,source_table,engine_version,created_at FROM geographic_reference_layers WHERE investigation_id=? ORDER BY created_at DESC,rowid DESC", (inv,)))
                 if len(parts) == 4 and parts[3] == "annotations":
                     rows = _rows(db, "SELECT r.* FROM geographic_annotation_revisions r WHERE r.investigation_id=? AND r.version=(SELECT MAX(version) FROM geographic_annotation_revisions WHERE investigation_id=r.investigation_id AND annotation_id=r.annotation_id) ORDER BY r.created_at DESC,r.rowid DESC", (inv,))
                     for row in rows:
                         row["review_state"] = _annotation_state(db, row["id"])
                         row["geometry_type"] = json.loads(row["geometry_json"])["type"]
                         row.pop("geometry_json")
-                    return rows
+                    return _revalidation_flags(rows)
                 if len(parts) == 5 and parts[3] == "annotations":
                     latest = _annotation_revision(db, inv, parts[4])
                     revisions = _rows(db, "SELECT * FROM geographic_annotation_revisions WHERE investigation_id=? AND annotation_id=? ORDER BY version DESC", (inv, parts[4]))
@@ -658,6 +807,11 @@ class Service:
                     _enum(data, "decision", {"investigate", "reimport", "retain"}), _text(data, "note", 2000), _now()))
                 _audit(db, inv, "import_reviewed", "asset_import", import_id)
                 return {"id": review_id}
+            if (len(parts) == 6 and parts[:2] == ["api", "investigations"] and
+                    parts[3] in REVALIDATABLE and parts[5] == "revalidate"):
+                inv, kind, ident = parts[2:5]
+                _investigation(db, inv, active=True)
+                return _probability_result(lambda probability, geo: _revalidate(db, inv, kind, ident, probability, geo))
             if len(parts) == 6 and parts[:2] == ["api", "investigations"] and parts[3] == "annotations":
                 inv, annotation_id, action = parts[2], parts[4], parts[5]
                 _investigation(db, inv, active=True)
@@ -677,6 +831,8 @@ class Service:
                     if previous:
                         return {"id": previous["id"]}
                     def promote(geo):
+                        if revision["engine_version"] != geo.ENGINE_VERSION:
+                            raise geo.GeoError("Re-validate and accept this map note before offering it", 409)
                         geometry_json, crs, area = geo.validate_boundary(json.loads(revision["geometry_json"]), revision["region"])
                         result = _save_boundary(db, inv, geo, {"region": revision["region"], "source_label": revision["title"], "justification": revision["note"], "uncertainty_m": 0}, geometry_json, crs, area, "reviewed_annotation")
                         db.execute("UPDATE investigation_boundaries SET annotation_revision_id=? WHERE id=?", (revision["id"], result["id"]))

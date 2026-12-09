@@ -51,3 +51,10 @@ npm run test:browser
 ```
 
 The tests and benchmark use new temporary synthetic directories. Browser setup is in [DEVELOPMENT.md](DEVELOPMENT.md). The geographic packages are pinned in `requirements-geo.txt`; their numerical output is tied to the recorded pyproj, PROJ, Shapely, and GEOS versions. PROJ network access is disabled at runtime. See [SECURITY.md](SECURITY.md) before considering any future real-data workflow.
+
+
+## Re-validate saved geography after an engine upgrade
+
+When a saved record uses earlier geographic library versions, select it and choose **Re-validate**. Areas, initial maps, map models, and comparisons report their old and new applicable area in square meters. Reference layers are checked against the current geometry rules. Notes receive a new unreviewed revision. Previous area measurements are available for boundaries and models, while notes and reference layers have no stored prior area.
+
+The app creates current-engine versions in one transaction and records their lineage and area changes in history. A map model reuses or re-validates its ordinary boundaries and retains its weights, resolution, and outside share. A comparison retains its assumptions and links to its predecessor. For reviewed exclusions, re-validate and accept the unchanged note, then offer its area again. For area updates, re-validate and accept the unchanged note linked to the evidence. Meaningful edits require constructing a new model or comparison with the revised evidence. Earlier versions retain their stored inputs and still require their original engine to recalculate.

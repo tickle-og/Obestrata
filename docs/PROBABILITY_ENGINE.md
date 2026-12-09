@@ -33,6 +33,8 @@ The output is a **normalized conditional model result**. It is mathematically Ba
 
 The purple map squares show their result share when a saved comparison is selected. The square inspector shows the starting and result shares under the same comparison assumptions. The starting share is the comparison’s regional prior multiplied by the fraction of eligible area covered by the square. Without updates, the two values agree, including at edges and exclusions. The base map inspector still shows the geographic model’s prior. The viewport remains limited to 400 candidate squares. A model version with one region still retains an outside bucket.
 
+When the installed geographic engine changes, **Re-validate comparison** creates a new version under the current engine. The new version retains the previous comparison’s assumptions and links to it. The app re-validates the underlying map model and reports its area changes. Area updates still require current accepted map notes with unchanged geometry and evidence. See [geographic engine upgrades](GEO_WORKSPACE.md#re-validate-saved-geography-after-an-engine-upgrade).
+
 ## Validation and limits
 
 The synthetic test suite checks an exact two-idea outside update, mass normalization across regions and outside, area-square integration, review gates, cross-workspace references, source and dependency duplication, reversible versions, and a two-outcome Bayesian calibration identity. The identity verifies the arithmetic against an invented generating model; it is not evidence of real-world calibration.
