@@ -74,6 +74,7 @@ test.afterAll(async () => {
 });
 
 test('draw the first area, undo a corner, and cancel with Escape', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto(base);
   await page.locator('#access-code').fill(accessCode);
   await page.getByRole('button', { name: 'Open workspace' }).click();
@@ -94,6 +95,9 @@ test('draw the first area, undo a corner, and cancel with Escape', async ({ page
     await map.click({ position: { x: box.width * x, y: box.height * y } });
   }
   await expect(page.locator('#geo-map-note')).toContainText('4 corners');
+  const drawingPanel = (await page.locator('.geo-map-panel').boundingBox())!;
+  const cancel = (await page.locator('#geo-draw-cancel').boundingBox())!;
+  expect(cancel.x + cancel.width).toBeLessThanOrEqual(drawingPanel.x + drawingPanel.width + 1);
   await page.locator('#geo-draw-undo').click();
   await expect(page.locator('#geo-map-note')).toContainText('3 corners');
   await page.locator('#geo-draw-source').fill('Invented drawn area');
