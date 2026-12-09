@@ -102,6 +102,20 @@ def reproject(geometry, source: str, destination: str):
     return result
 
 
+def drawing_region(region):
+    if region not in REGIONS:
+        raise GeoError("Choose CONUS or Alaska", 404)
+    settings = REGIONS[region]
+    bounds = settings["bounds"]
+    # Sample the guard-box edges because they curve in equal-area projections.
+    corners = list(box(*bounds).exterior.coords)
+    ring = [[x0 + (x1 - x0) * step / 32, y0 + (y1 - y0) * step / 32]
+            for (x0, y0), (x1, y1) in zip(corners, corners[1:]) for step in range(32)]
+    ring.append(ring[0])
+    local = projected(shape({"type": "Polygon", "coordinates": [ring]}), settings["crs"])
+    return {"projected_bounds": list(local.bounds), "projected_boundary": mapping(local)}
+
+
 def validate_boundary(raw, region: str):
     if region not in REGIONS:
         raise GeoError("Choose CONUS or Alaska")

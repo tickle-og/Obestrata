@@ -9,6 +9,7 @@ type ModelSummary = Model & { regions: { region: string; weight: number; eligibl
 type ReferenceLayer = { id: string; region: string; source_label: string; source_format: string };
 type ReferenceDetail = ReferenceLayer & { crs: string; projected_geometry: GeoShape };
 type View = [number, number, number, number];
+type DrawingExtent = Pick<GridDetail, 'projected_bounds' | 'projected_boundary'>;
 
 const svgNS = 'http://www.w3.org/2000/svg';
 const get = <T extends Element>(id: string): T => document.querySelector<T>(`#${id}`)!;
@@ -50,6 +51,10 @@ export class GeoWorkspace {
   private drag: { x: number; y: number; view: View } | null = null;
   private dragMoved = false;
   private drawing: [number, number][] | null = null;
+  private drawingRegion = '';
+  private drawingExtent: DrawingExtent | null = null;
+  private preDrawingView: View | null = null;
+  private preDrawingNote = '';
   private currentInvestigation = '';
 
   constructor(request: Request, activeInvestigation: () => string, message: (value: string) => void, busy: (value: boolean) => void) {
@@ -78,7 +83,15 @@ export class GeoWorkspace {
     get<HTMLSelectElement>('reference-select').addEventListener('change', () => {
       void this.loadReference().catch(error => this.message(error instanceof Error ? error.message : 'Layer failed'));
     });
-    get<HTMLButtonElement>('geo-draw-start').addEventListener('click', () => this.startDrawing());
+    get<HTMLButtonElement>('geo-draw-start').addEventListener('click', () => { void this.startDrawing(); });
+    get<HTMLButtonElement>('geo-draw-undo').addEventListener('click', () => {
+      if (this.drawing?.pop()) this.updateDrawing();
+    });
+    window.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && this.drawing && !document.querySelector('dialog[open]')) {
+        event.preventDefault(); this.cancelDrawing();
+      }
+    });
     get<HTMLButtonElement>('geo-draw-finish').addEventListener('click', () => { void this.finishDrawing(); });
     get<HTMLButtonElement>('geo-draw-cancel').addEventListener('click', () => this.cancelDrawing());
     get<HTMLButtonElement>('geo-zoom-in').addEventListener('click', () => this.zoom(0.5));
@@ -90,8 +103,7 @@ export class GeoWorkspace {
       const position = map.createSVGPoint(); position.x = event.clientX; position.y = event.clientY;
       const matrix = map.getScreenCTM(); if (!matrix) return;
       const point = position.matrixTransform(matrix.inverse());
-      this.drawing.push([point.x, -point.y]); this.draw();
-      get<HTMLElement>('geo-map-note').textContent = `${this.drawing.length} corners chosen. Select Save drawing when ready.`;
+      this.drawing.push([point.x, -point.y]); this.updateDrawing();
     });
     map.addEventListener('wheel', event => { event.preventDefault(); this.zoom(event.deltaY > 0 ? 1.5 : 1 / 1.5); }, { passive: false });
     map.addEventListener('pointerdown', event => {
@@ -122,8 +134,8 @@ export class GeoWorkspace {
     if (inv !== this.currentInvestigation) {
       this.currentInvestigation = inv;
       this.clearProbability();
-      this.detail = null; this.reference = null; this.annotation = null; this.cells = []; this.view = null; this.drawing = null;
-      get<SVGSVGElement>('geo-map').classList.remove('drawing'); this.draw();
+      this.endDrawing();
+      this.detail = null; this.reference = null; this.annotation = null; this.cells = []; this.view = null; this.draw();
     }
     get<HTMLElement>('geography-workspace').hidden = !inv;
     this.generation++;
@@ -361,23 +373,55 @@ export class GeoWorkspace {
     finally { this.busy(false); }
   }
 
-  private startDrawing() {
-    if (!this.detail) { this.message('Select an initial map or a model part before drawing.'); return; }
-    this.drawing = [];
-    get<SVGSVGElement>('geo-map').classList.add('drawing');
-    get<HTMLElement>('geo-map-note').textContent = 'Click at least three corners on the map, then select Save drawing.';
+  private async startDrawing() {
+    if (this.drawing) return;
+    const regionChoice = get<HTMLSelectElement>('geo-draw-region').value;
+    const region = regionChoice || this.detail?.region;
+    if (!region) { this.message('Choose a drawing region first.'); return; }
+    const inv = this.activeInvestigation();
+    try {
+      this.busy(true);
+      const extent = regionChoice
+        ? await this.request<DrawingExtent>(`/api/geography/regions/${region}`)
+        : null;
+      if (this.activeInvestigation() !== inv) return;
+      this.preDrawingView = this.view;
+      this.preDrawingNote = get<HTMLElement>('geo-map-note').textContent || '';
+      this.drawing = []; this.drawingRegion = region; this.drawingExtent = extent;
+      window.clearTimeout(this.timer); this.generation++;
+      get<SVGSVGElement>('geo-map').classList.add('drawing');
+      if (extent) this.fit();
+      this.updateDrawing();
+    } catch (error) { this.message(error instanceof Error ? error.message : 'Drawing failed'); }
+    finally { this.busy(false); }
+  }
+
+  private updateDrawing() {
+    const count = this.drawing?.length ?? 0;
+    get<HTMLButtonElement>('geo-draw-undo').hidden = count === 0;
+    get<HTMLElement>('geo-map-note').textContent = count
+      ? `${count} corners chosen. Select Save drawing when ready.`
+      : 'Click at least three corners in the area. Press Escape to cancel.';
+    this.draw();
+  }
+
+  private endDrawing() {
+    if (!this.drawing) return;
+    this.drawing = null; this.drawingExtent = null; this.view = this.preDrawingView;
+    get<SVGSVGElement>('geo-map').classList.remove('drawing');
+    get<HTMLButtonElement>('geo-draw-undo').hidden = true;
+    get<HTMLElement>('geo-map-note').textContent = this.preDrawingNote;
     this.draw();
   }
 
   private cancelDrawing() {
-    this.drawing = null;
-    get<SVGSVGElement>('geo-map').classList.remove('drawing');
-    this.draw();
+    this.endDrawing();
+    this.scheduleCells();
     this.message('Drawing canceled.');
   }
 
   private async finishDrawing() {
-    if (!this.drawing || this.drawing.length < 3 || !this.detail) {
+    if (!this.drawing || this.drawing.length < 3) {
       this.message('Draw at least three corners in the selected part.'); return;
     }
     const source = get<HTMLInputElement>('geo-draw-source').value.trim();
@@ -388,11 +432,11 @@ export class GeoWorkspace {
       this.busy(true);
       const result = await this.request<{ id: string }>(`/api/investigations/${inv}/drawn-boundaries`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ region: this.detail.region, projected_points: this.drawing,
+        body: JSON.stringify({ region: this.drawingRegion, projected_points: this.drawing,
           source_label: source, justification,
           uncertainty_m: Number(get<HTMLInputElement>('geo-draw-uncertainty').value) }),
       });
-      this.drawing = null; get<SVGSVGElement>('geo-map').classList.remove('drawing');
+      this.endDrawing();
       await this.refresh(inv, result.id);
       this.message('Drawn area saved. You can use it in a new map model.');
     } catch (error) { this.message(error instanceof Error ? error.message : 'Drawing failed'); }
@@ -461,8 +505,9 @@ export class GeoWorkspace {
   }
 
   private fit() {
-    if (!this.detail) return;
-    const [xmin, ymin, xmax, ymax] = this.detail.projected_bounds;
+    const extent = this.drawingExtent || this.detail;
+    if (!extent) return;
+    const [xmin, ymin, xmax, ymax] = extent.projected_bounds;
     const pad = Math.max(xmax - xmin, ymax - ymin) * 0.08;
     this.view = [xmin - pad, ymin - pad, xmax + pad, ymax + pad];
     this.draw(); this.scheduleCells();
@@ -481,6 +526,7 @@ export class GeoWorkspace {
   private scheduleCells() {
     window.clearTimeout(this.timer);
     this.generation++;
+    if (this.drawing) return;
     this.cells = []; this.draw();
     this.timer = window.setTimeout(() => { void this.fetchCells(); }, 150);
   }
@@ -514,37 +560,39 @@ export class GeoWorkspace {
 
   private draw() {
     const svg = get<SVGSVGElement>('geo-map'); svg.replaceChildren();
-    if (!this.detail || !this.view) return;
+    const extent = this.drawingExtent || this.detail;
+    if (!extent || !this.view) return;
     const [xmin, ymin, xmax, ymax] = this.view;
     svg.setAttribute('viewBox', `${xmin} ${-ymax} ${xmax - xmin} ${ymax - ymin}`);
     const boundary = document.createElementNS(svgNS, 'path');
-    boundary.setAttribute('d', pathFor(this.detail.projected_boundary));
+    boundary.setAttribute('d', pathFor(extent.projected_boundary));
     boundary.setAttribute('fill', '#dbece5'); boundary.setAttribute('fill-rule', 'evenodd');
     boundary.setAttribute('stroke', '#205a4c'); boundary.setAttribute('stroke-width', String((xmax - xmin) / 700));
     svg.append(boundary);
-    if (this.reference && this.reference.region === this.detail.region) {
+    const detail = this.drawingExtent ? null : this.detail;
+    if (this.reference && this.reference.region === detail?.region) {
       const reference = document.createElementNS(svgNS, 'path'); reference.classList.add('geo-reference');
       reference.setAttribute('d', pathFor(this.reference.projected_geometry)); svg.append(reference);
     }
-    const labelCells = this.cells.length <= 64 && (xmax - xmin) / this.detail.resolution_m < 12;
-    for (const cell of this.cells) {
+    const labelCells = detail !== null && this.cells.length <= 64 && (xmax - xmin) / detail.resolution_m < 12;
+    for (const cell of detail ? this.cells : []) {
       const path = document.createElementNS(svgNS, 'path'); path.classList.add('geo-cell');
       path.setAttribute('d', pathFor(cell.projected_geometry)); path.setAttribute('fill-rule', 'evenodd');
       path.setAttribute('fill', cell.result_share === undefined ? '#277ab1' : '#7042a4'); path.setAttribute('fill-opacity', '0.46');
       path.setAttribute('stroke', '#245a74'); path.setAttribute('stroke-width', String((xmax - xmin) / 1200));
       path.addEventListener('click', () => { if (!this.dragMoved && !this.drawing) this.inspect(cell); });
       svg.append(path);
-      if (labelCells) {
+      if (labelCells && detail) {
         const label = document.createElementNS(svgNS, 'text');
         label.setAttribute('x', String(cell.centroid_projected[0]));
         label.setAttribute('y', String(-cell.centroid_projected[1]));
-        label.setAttribute('font-size', String(this.detail.resolution_m * 0.15));
+        label.setAttribute('font-size', String(detail.resolution_m * 0.15));
         label.setAttribute('text-anchor', 'middle'); label.setAttribute('fill', '#173b4c');
         label.setAttribute('pointer-events', 'none'); label.textContent = percent(cell.result_share ?? cell.prior_probability);
         svg.append(label);
       }
     }
-    if (this.annotation && this.annotation.region === this.detail.region) {
+    if (this.annotation && this.annotation.region === detail?.region) {
       if (this.annotation.geometry.type === 'Point') {
         const [x, y] = this.annotation.geometry.coordinates as number[];
         const point = document.createElementNS(svgNS, 'circle'); point.classList.add('geo-annotation');

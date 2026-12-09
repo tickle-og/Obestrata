@@ -121,7 +121,17 @@
           </div>
           <div class="geo-map-panel">
             <div class="geo-toolbar"><button id="geo-zoom-in" type="button">Zoom in</button><button id="geo-zoom-out" type="button">Zoom out</button><button id="geo-fit" type="button">Show full area</button></div>
-            <div class="geo-toolbar"><button id="geo-draw-start" type="button">Draw boundary</button><button id="geo-draw-finish" type="button">Save drawing</button><button id="geo-draw-cancel" type="button">Cancel drawing</button></div>
+            <div class="geo-toolbar">
+              <label>Drawing region<select id="geo-draw-region">
+                <option value="">Current map area</option>
+                <option value="conus">Lower 48 states</option>
+                <option value="alaska">Alaska</option>
+              </select></label>
+              <button id="geo-draw-start" type="button">Draw boundary</button>
+              <button id="geo-draw-undo" type="button" hidden>Undo last corner</button>
+              <button id="geo-draw-finish" type="button">Save drawing</button>
+              <button id="geo-draw-cancel" type="button">Cancel drawing</button>
+            </div>
             <div class="geo-draw-fields"><label>Drawing title<input id="geo-draw-source" maxlength="300" placeholder="Invented drawn boundary"></label><label>Why this shape?<input id="geo-draw-justification" maxlength="2000" placeholder="Synthetic drawn area"></label><label>Uncertainty (m)<input id="geo-draw-uncertainty" type="number" min="0" max="1000000" value="100"></label></div>
             <svg id="geo-map" role="img" aria-label="Offline area map with optional grid and notes" viewBox="0 0 100 100"></svg>
             <p class="map-legend"><span class="legend-area"></span>Area to study <span class="legend-cell"></span>Initial area estimate <span class="legend-note"></span>Selected map note</p>

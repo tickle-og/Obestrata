@@ -493,6 +493,8 @@ class Service:
     def get(self, path):
         parsed = urlsplit(path)
         parts = parsed.path.strip("/").split("/")
+        if len(parts) == 4 and parts[:3] == ["api", "geography", "regions"]:
+            return _geo_result(lambda geo: geo.drawing_region(parts[3]))
         with db_session(self.root) as db:
             if parts == ["api", "health"]:
                 return {"status": "ok", "schema": SCHEMA_VERSION, "mode": "synthetic-only", "recovery": self.recovery}

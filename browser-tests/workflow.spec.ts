@@ -73,6 +73,35 @@ test.afterAll(async () => {
   if (dataDir) rmSync(dataDir, { recursive: true, force: true });
 });
 
+test('draw the first area, undo a corner, and cancel with Escape', async ({ page }) => {
+  await page.goto(base);
+  await page.locator('#access-code').fill(accessCode);
+  await page.getByRole('button', { name: 'Open workspace' }).click();
+  await page.locator('#investigation-form input[name="title"]').fill('Invented first drawing');
+  await page.locator('#investigation-form button').click();
+  await page.locator('#investigation-select').selectOption({ label: 'Invented first drawing' });
+  await page.getByRole('button', { name: 'Map & areas' }).click();
+  await page.locator('#geo-draw-region').selectOption('alaska');
+  await page.locator('#geo-draw-start').click();
+  await expect(page.locator('#geo-map')).toHaveClass(/drawing/);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#geo-map')).not.toHaveClass(/drawing/);
+  await page.locator('#geo-draw-start').click();
+  const map = page.locator('#geo-map');
+  await expect(map).toHaveClass(/drawing/);
+  for (const [x, y] of [[0.47, 0.46], [0.53, 0.46], [0.53, 0.54], [0.47, 0.54]]) {
+    const box = (await map.boundingBox())!;
+    await map.click({ position: { x: box.width * x, y: box.height * y } });
+  }
+  await expect(page.locator('#geo-map-note')).toContainText('4 corners');
+  await page.locator('#geo-draw-undo').click();
+  await expect(page.locator('#geo-map-note')).toContainText('3 corners');
+  await page.locator('#geo-draw-source').fill('Invented drawn area');
+  await page.locator('#geo-draw-justification').fill('Synthetic drawing test');
+  await page.locator('#geo-draw-finish').click();
+  await expect(page.locator('#boundary-select')).toContainText('Invented drawn area');
+});
+
 test('local access, evidence workflow, review history, and reload', async ({ page, request }) => {
   const remoteRequests: string[] = [];
   page.on('request', item => { if (!item.url().startsWith(base)) remoteRequests.push(item.url()); });
