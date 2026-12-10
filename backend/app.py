@@ -21,7 +21,7 @@ from contextlib import contextmanager
 ROOT = Path(__file__).resolve().parent.parent
 MAX_JSON = 64 * 1024
 MAX_ASSET = 20 * 1024 * 1024
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 CLASSES = {"public", "internal", "confidential", "restricted", "synthetic"}
 KINDS = {"fact", "observation", "inference", "speculation", "contradiction", "unknown", "disproven"}
 
@@ -142,6 +142,9 @@ def migrate(root: Path):
             version = 7
         if version == 7:
             db.executescript((ROOT / "backend" / "008_probability_engine.sql").read_text())
+            version = 8
+        if version == 8:
+            db.executescript((ROOT / "backend" / "009_official_workspace.sql").read_text())
     finally:
         db.close()
     os.chmod(root / "bme.sqlite3", 0o600)
@@ -267,13 +270,17 @@ DELETION_DEPENDENCIES = {
                 ("asset_imports", "source_id", "interrupted imports"),
                 ("evidence", "source_id", "evidence entries"),
                 ("geographic_annotation_revisions", "source_id", "map note versions"),
-                ("probability_updates", "source_id", "comparison updates")),
+                ("probability_updates", "source_id", "comparison updates"),
+                ("official_facts", "source_id", "attributed facts"),
+                ("official_assessments", "source_id", "place assessments")),
     "evidence": (("evidence_hypotheses", "evidence_id", "evidence-to-idea connections"),
                  ("geographic_annotation_revisions", "evidence_id", "map note versions"),
                  ("probability_updates", "evidence_id", "comparison updates")),
     "hypotheses": (("evidence_hypotheses", "hypothesis_id", "evidence-to-idea connections"),
                    ("geographic_annotation_revisions", "hypothesis_id", "map note versions"),
-                   ("probability_scenarios", "hypothesis_id", "comparison versions")),
+                   ("probability_scenarios", "hypothesis_id", "comparison versions"),
+                   ("official_fact_links", "idea_id", "fact links"),
+                   ("official_place_ideas", "idea_id", "linked places")),
     "links": (),
 }
 
@@ -681,6 +688,9 @@ class Service:
             if len(parts) >= 3 and parts[:2] == ["api", "investigations"]:
                 inv = parts[2]
                 _investigation(db, inv)
+                if len(parts) >= 4 and parts[3] == "official":
+                    from backend import official
+                    return official.get(db, self, inv, parts[4:])
                 if len(parts) == 3:
                     return dict(db.execute("SELECT * FROM investigations WHERE id=?", (inv,)).fetchone())
                 if len(parts) == 4 and parts[3] in ("sources", "assets", "evidence", "hypotheses"):
@@ -836,6 +846,11 @@ class Service:
                 db.execute("INSERT INTO investigations (id,title,objective,created_at) VALUES (?,?,?,?)", (ident, _text(data, "title"), _text(data, "objective", 2000, False), _now()))
                 _audit(db, ident, "investigation_created", "investigation", ident)
                 return {"id": ident}
+            if len(parts) >= 4 and parts[:2] == ["api", "investigations"] and parts[3] == "official":
+                from backend import official
+                inv = parts[2]
+                _investigation(db, inv, active=True)
+                return official.post(db, self, inv, parts[4:], data)
             if len(parts) == 6 and parts[:2] == ["api", "investigations"] and parts[3] == "imports" and parts[5] == "reviews":
                 inv, import_id = parts[2], parts[4]
                 _investigation(db, inv, active=True)
@@ -1189,6 +1204,13 @@ class Service:
                         "source_sha256": digest, "feature_count": extracted["feature_count"]}
         return _geo_result(import_file)
 
+    def official_export(self, inv, query):
+        from backend import official
+        with db_session(self.root) as db:
+            db.execute("BEGIN")
+            _investigation(db, inv)
+            return official.export(db, self, inv, query)
+
     def asset_content(self, inv, ident):
         with db_session(self.root) as db:
             row = db.execute("SELECT * FROM assets WHERE investigation_id=? AND id=?", (inv, ident)).fetchone()
@@ -1363,8 +1385,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, (ROOT / "frontend" / "generated" / "geo.js").read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/probability.js":
                 self._send(200, (ROOT / "frontend" / "generated" / "probability.js").read_bytes(), "text/javascript; charset=utf-8")
+            elif path == "/official.js":
+                self._send(200, (ROOT / "frontend" / "generated" / "official.js").read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/style.css":
                 self._send(200, (ROOT / "frontend" / "style.css").read_bytes(), "text/css; charset=utf-8")
+            elif (match := re.fullmatch(r"/api/investigations/([^/]+)/official/export", path)):
+                name, mime, content = self.service.official_export(match[1], urlsplit(self.path).query)
+                self._send(200, content, mime, disposition=f'attachment; filename="{name}"')
             elif (match := re.fullmatch(r"/api/investigations/([^/]+)/assets/([^/]+)/content", path)):
                 asset, content = self.service.asset_content(*match.groups())
                 encoded = quote(asset["original_filename"], safe="")

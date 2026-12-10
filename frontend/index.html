@@ -8,7 +8,7 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <header><h1>BME Investigation Lab</h1><p>Work with invented example data on this computer. Online services are off.</p></header>
+  <header><h1>BME Investigation Lab</h1><span class="synthetic-badge">Synthetic only</span></header>
   <section id="access-panel">
     <h2>Open local workspace</h2>
     <p>Enter the access code shown in the WSL terminal where BME started. It stays in this browser tab's memory until you reload or close it.</p>
@@ -16,42 +16,36 @@
     <p id="access-message" role="alert"></p>
   </section>
   <main id="application" hidden>
-    <section class="guide" aria-labelledby="workflow-title">
-      <h2 id="workflow-title">How records connect</h2>
-      <p class="warning">This build is for invented, synthetic records only. Its live database and uploaded files are unencrypted. Do not enter actual research or import real evidence yet.</p>
-      <p class="record-flow" aria-label="Record relationship">Source → Original file → Evidence → Idea to test → Reviewed map note</p>
-      <details><summary>See the full investigation workflow</summary><ol>
-        <li><strong>Start a workspace:</strong> give the investigation a title and objective. Each workspace has its own sources, files, evidence, hypotheses, links, and audit history.</li>
-        <li><strong>Catalog a source:</strong> describe where a record came from, who created it, its locator, and how it was obtained. A source may describe a digital record or a synthetic stand-in for a physical item.</li>
-        <li><strong>Import an original:</strong> choose a local file for that source. Accepted MIME types are plain text, PDF, PNG, JPEG, and opaque binary. Files must be 1 byte to 20 MiB. The file is stored and hashed; its content is not parsed or interpreted.</li>
-        <li><strong>Record evidence:</strong> attach a title, classification, evidence kind, and provenance note to one imported original. The source must match that original's source.</li>
-        <li><strong>Test a hypothesis:</strong> write a statement and criteria that could support or challenge it. Link evidence as <em>supports</em> or <em>contradicts</em>. A hypothesis can be drafted before evidence is linked.</li>
-      </ol>
-      <p>Physical objects cannot be stored directly; this version has no chain-of-custody workflow. Scans or photos are ordinary digital originals. Evidence kind describes what is known; access level describes handling sensitivity.</p></details>
-    </section>
-    <aside>
+    <aside class="investigation-manager">
       <h2>Investigations</h2>
       <form id="investigation-form"><label>Title<input name="title" required maxlength="300"></label><label>Objective<textarea name="objective" maxlength="2000"></textarea></label><button>Create investigation</button></form>
       <label>Active investigation<select id="investigation-select"><option value="">Choose an investigation</option></select></label>
       <p id="investigation-info"></p>
       <div class="actions"><button id="edit-investigation" type="button" hidden>Edit details</button><button id="archive-investigation" type="button" hidden>Remove from active list</button></div>
       <h3>Removed from active list</h3><div id="archived-list"></div>
-      <small>Removing an investigation archives it. Its files and history remain on disk, and you can restore it here.</small>
+      <details class="privacy-note"><summary>Data and privacy</summary><p>Use invented records only. The live database and originals are unencrypted. Online services are off.</p></details>
     </aside>
     <section id="workspace" hidden>
       <nav class="workspace-nav" aria-label="Investigation sections">
-        <button type="button" data-view="overview" aria-current="page">Overview</button>
-        <button type="button" data-view="sources">Sources &amp; files</button>
-        <button type="button" data-view="evidence">Evidence &amp; ideas</button>
-        <button type="button" data-view="map">Map &amp; areas</button>
-        <button type="button" data-view="review">Review &amp; history</button>
+        <button type="button" data-view="overview" aria-current="page">Official</button>
+        <button type="button" data-view="library">Library</button>
+        <button type="button" data-view="clues">Clues</button>
+        <button type="button" data-view="places">Map</button>
+        <details class="advanced-menu" id="advanced-menu">
+          <summary>Advanced</summary>
+          <nav aria-label="Advanced investigation tools">
+            <button type="button" data-view="sources">Sources &amp; files</button>
+            <button type="button" data-view="evidence">Evidence &amp; ideas</button>
+            <button type="button" data-view="map">Map &amp; areas</button>
+            <button type="button" data-view="review">Review &amp; history</button>
+          </nav>
+        </details>
+        <button id="official-add" type="button">+ Add</button>
       </nav>
-      <section id="view-overview" class="workspace-view">
-        <h2>Investigation overview</h2><p>Work through the steps in order, then return here to see what needs attention.</p>
-        <div class="overview-steps"><span>1. Add a source</span><span>2. Save an original file</span><span>3. Record evidence</span><span>4. Test an idea</span><span>5. Review map notes</span></div>
-        <div id="overview-summary" class="overview-summary"></div>
-        <p>Map notes describe a location or area. A reviewer must accept a proposed exclusion before you can offer it in a new map model. Missing and conflicting information remain visible as notes.</p>
-      </section>
+      <section id="view-overview" class="workspace-view"><div id="official-home"></div></section>
+      <section id="view-library" class="workspace-view" hidden><div id="official-library"></div></section>
+      <section id="view-clues" class="workspace-view" hidden><div id="official-clues"></div></section>
+      <section id="view-places" class="workspace-view" hidden><div id="official-places"></div></section>
       <section id="view-map" class="workspace-view" hidden>
       <section id="geography-workspace" class="geography-workspace" hidden>
         <div class="geo-heading"><h2>Map &amp; areas</h2><p>Define areas, look at the map, and record notes about places. The blue shading is only an initial area estimate, not a finding. The map works offline.</p></div>
@@ -219,6 +213,10 @@
         <article><h2>Previous record versions</h2><p>Earlier descriptions remain here after an edit or removal.</p><div id="history-list"></div><button id="older-history" type="button" hidden>Load older changes</button></article>
       </div></section>
     </section>
+    <dialog id="official-dialog" aria-labelledby="official-dialog-title">
+      <h2 id="official-dialog-title"></h2>
+      <div id="official-dialog-content"></div>
+    </dialog>
     <dialog id="asset-dialog" aria-labelledby="asset-title">
       <h2 id="asset-title"></h2>
       <div id="asset-preview"></div>

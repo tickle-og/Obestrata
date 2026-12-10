@@ -1,5 +1,6 @@
 import { GeoWorkspace, revalidateGeography } from './geo.js';
 import { ProbabilityWorkspace } from './probability.js';
+import { OfficialWorkspace } from './official.js';
 
 type RecordRow = { id: string; [key: string]: unknown };
 type Investigation = RecordRow & { title: string; objective: string; archived_at: number | null };
@@ -33,6 +34,7 @@ let recordHistory: HistoryRow[] = [];
 let historyPage = 0;
 let editTarget: { path: string; row: RecordRow; fields: EditField[] } | null = null;
 let busyDepth = 0;
+let legacyNeedsRefresh = false;
 
 function localFetch(path: string, options: RequestInit = {}) {
   const headers = new Headers(options.headers);
@@ -168,14 +170,26 @@ function updateEvidenceAssets() {
   const sourceId = el<HTMLSelectElement>('evidence-source').value;
   choices('evidence-asset', assets.filter(row => row.source_id === sourceId), row => String(row.original_filename));
 }
-function selectView(name: string) {
+function selectView(name: string, writeHash = true) {
+  if (!document.getElementById(`view-${name}`)) name = 'overview';
+  if (writeHash && window.location.hash !== '#' + (name === 'overview' ? 'official' : name)) {
+    window.location.hash = name === 'overview' ? 'official' : name;
+  }
+  el<HTMLDetailsElement>('advanced-menu').open = false;
+  if (legacyNeedsRefresh && ['sources', 'evidence', 'map', 'review'].includes(name)) {
+    legacyNeedsRefresh = false;
+    void refreshWorkspace().catch(showError);
+  }
   document.querySelectorAll<HTMLElement>('.workspace-view').forEach(view => { view.hidden = view.id !== `view-${name}`; });
   document.querySelectorAll<HTMLButtonElement>('.workspace-nav button').forEach(button => {
     if (button.dataset.view === name) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
 }
-document.querySelectorAll<HTMLButtonElement>('.workspace-nav button').forEach(button => button.addEventListener('click', () => selectView(button.dataset.view || 'overview')));
+document.querySelectorAll<HTMLButtonElement>('.workspace-nav [data-view]').forEach(button => button.addEventListener('click', () => selectView(button.dataset.view || 'overview')));
+function selectHash() { selectView(window.location.hash.slice(1) || 'overview', false); }
+window.addEventListener('hashchange', selectHash);
+selectHash();
 
 function updateAnnotationEvidence() {
   const sourceId = el<HTMLSelectElement>('annotation-source').value;
@@ -278,7 +292,7 @@ async function refreshWorkspace() {
   el<HTMLElement>('investigation-info').textContent = investigations.find(row => row.id === inv)?.objective || '';
   el<HTMLButtonElement>('edit-investigation').hidden = !inv;
   el<HTMLButtonElement>('archive-investigation').hidden = !inv;
-  if (!inv) { await geography.refresh(''); await probability.refresh(''); return; }
+  if (!inv) { await geography.refresh(''); await probability.refresh(''); await officialWorkspace.refresh(''); return; }
   const base = `/api/investigations/${inv}`;
   sources = await request<Source[]>(`${base}/sources`);
   assets = await request<Asset[]>(`${base}/assets`);
@@ -301,11 +315,6 @@ async function refreshWorkspace() {
   choices('annotation-hypothesis', hypotheses, row => String(row.statement));
   updateAnnotationEvidence();
   renderAnnotations();
-  el<HTMLElement>('overview-summary').replaceChildren();
-  const summary = el<HTMLElement>('overview-summary');
-  for (const [label, count] of [['Sources', sources.length], ['Original files', assets.length], ['Evidence entries', evidence.length], ['Ideas to test', hypotheses.length], ['Map notes needing review', annotations.filter(row => row.review_state === 'unreviewed').length]]) {
-    const card = document.createElement('div'); card.className = 'summary-card'; addText(card, String(count), 'strong'); addText(card, String(label), 'span'); summary.append(card);
-  }
   recordList('sources-list', sources, record => {
     const row = record as Source;
     return [row.title, `Creator: ${row.creator || 'not recorded'}`, `Locator: ${row.locator || 'not recorded'}`, `Acquired: ${row.acquisition_method}`];
@@ -343,6 +352,7 @@ async function refreshWorkspace() {
   renderHistory();
   await geography.refresh(inv);
   await probability.refresh(inv);
+  await officialWorkspace.refresh(inv);
   } finally { setBusy(false); }
 }
 const assetDialog = el<HTMLDialogElement>('asset-dialog');
@@ -421,6 +431,13 @@ function bindJson(formId: string, path: () => string, pick: (data: FormData) => 
 const field = (data: FormData, name: string) => String(data.get(name) || '');
 const base = () => `/api/investigations/${selected.value}`;
 const geography = new GeoWorkspace(request, () => selected.value, setMessage, setBusy);
+const officialRequest = <T>(path: string, options?: RequestInit) => {
+  if (options?.method === 'POST') legacyNeedsRefresh = true;
+  return request<T>(path, options);
+};
+const officialWorkspace = new OfficialWorkspace(officialRequest, localFetch, selectView, setMessage, capture => {
+  void openAsset(`${base()}/assets/${capture.asset_id}/content`, { ...capture, id: capture.asset_id });
+});
 const probability = new ProbabilityWorkspace(request, () => selected.value, setMessage, setBusy,
   (modelId, geographicId) => geography.showProbabilityModel(modelId, geographicId));
 window.addEventListener('bme:map-models-changed', () => { void probability.refresh(selected.value).catch(showError); });

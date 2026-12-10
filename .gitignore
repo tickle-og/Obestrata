@@ -65,6 +65,8 @@ frontend/generated/
 .coverage
 htmlcov/
 *.egg-info/
+repomix-output.xml
+*.code-workspace
 
 # Browser test tooling and artifacts
 .playwright-browsers/

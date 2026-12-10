@@ -21,7 +21,7 @@ FORMAT = "bme-synthetic-backup-v1"
 MAX_FILES = 10_000
 MAX_TOTAL = 2 * 1024 * 1024 * 1024
 MAX_MANIFEST = 2 * 1024 * 1024
-RESTORE_SCHEMAS = {3, 4, 5, 6, 7, SCHEMA_VERSION}
+RESTORE_SCHEMAS = {3, 4, 5, 6, 7, 8, SCHEMA_VERSION}
 
 
 class BackupError(ValueError):
@@ -56,6 +56,8 @@ def _verify_store(root: Path, db_file: Path, allowed_schemas=None):
             _, path = _asset_paths(root, inv, ident)
             if _digest_file(path, size) != expected:
                 raise BackupError("Original asset integrity check failed")
+        if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise BackupError("SQLite foreign-key check failed")
     finally:
         db.close()
 

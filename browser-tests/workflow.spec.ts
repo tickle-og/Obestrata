@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -63,6 +63,11 @@ async function partialUpload(investigation: string, source: string): Promise<voi
   });
 }
 
+async function openAdvanced(page: Page, name: string) {
+  await page.locator('#advanced-menu > summary').click();
+  await page.getByRole('button', { name, exact: true }).click();
+}
+
 test.beforeAll(startServer);
 test.afterAll(async () => {
   if (processHandle && processHandle.exitCode === null) {
@@ -81,7 +86,7 @@ test('draw the first area, undo a corner, and cancel with Escape', async ({ page
   await page.locator('#investigation-form input[name="title"]').fill('Invented first drawing');
   await page.locator('#investigation-form button').click();
   await page.locator('#investigation-select').selectOption({ label: 'Invented first drawing' });
-  await page.getByRole('button', { name: 'Map & areas' }).click();
+  await openAdvanced(page, 'Map & areas');
   await page.locator('#geo-draw-region').selectOption('alaska');
   await page.locator('#geo-draw-start').click();
   await expect(page.locator('#geo-map')).toHaveClass(/drawing/);
@@ -126,7 +131,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await expect(page.locator('#investigation-select option:checked')).toHaveText('Synthetic browser case');
   await expect(page.locator('#view-overview')).toBeVisible();
   const investigation = await page.locator('#investigation-select').inputValue();
-  await page.getByRole('button', { name: 'Sources & files' }).click();
+  await openAdvanced(page, 'Sources & files');
 
   await page.locator('#source-form input[name="title"]').fill('Invented source');
   await page.locator('#source-form input[name="acquisition_method"]').fill('Created for browser test');
@@ -169,7 +174,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await image.getByRole('button', { name: 'Open saved file' }).click();
   await expect.poll(() => page.locator('#asset-preview img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
   await page.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByRole('button', { name: 'Evidence & ideas' }).click();
+  await openAdvanced(page, 'Evidence & ideas');
 
   await page.locator('#evidence-form input[name="title"]').fill('Synthetic observation');
   await page.locator('#evidence-source').selectOption({ label: 'Invented source' });
@@ -186,9 +191,9 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#link-hypothesis').selectOption({ label: 'Invented hypothesis' });
   await page.locator('#link-form button').click();
   await expect(page.locator('#links-list')).toContainText('supports');
-  await page.getByRole('button', { name: 'Sources & files' }).click();
+  await openAdvanced(page, 'Sources & files');
   await original.getByRole('button', { name: 'Check saved file' }).click();
-  await page.getByRole('button', { name: 'Review & history' }).click();
+  await openAdvanced(page, 'Review & history');
   await expect(page.locator('#message')).toContainText('Saved file matches');
   await expect(page.locator('#audit-list')).toContainText('asset_imported');
 
@@ -198,7 +203,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#access-code').fill(accessCode);
   await page.getByRole('button', { name: 'Open workspace' }).click();
   await page.locator('#investigation-select').selectOption({ label: 'Synthetic browser case' });
-  await page.getByRole('button', { name: 'Review & history' }).click();
+  await openAdvanced(page, 'Review & history');
   await expect(page.locator('#imports-list')).toContainText('partial.txt');
   await page.locator('#review-import').selectOption({ label: 'partial.txt' });
   await page.locator('#review-form textarea[name="note"]').fill('Synthetic review: re-import later');
@@ -206,13 +211,13 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await expect(page.locator('#imports-list')).toContainText('Synthetic review: re-import later');
   await expect(page.locator('#audit-list')).toContainText('import_reviewed');
 
-  await page.getByRole('button', { name: 'Sources & files' }).click();
+  await openAdvanced(page, 'Sources & files');
   await page.locator('#sources-list .record').getByRole('button', { name: 'Edit' }).click();
   await page.locator('#edit-dialog input[name="title"]').fill('Invented source revised');
   await page.locator('#edit-form').getByRole('button', { name: 'Save changes' }).click();
   await expect(page.locator('#sources-list')).toContainText('Invented source revised');
 
-  await page.getByRole('button', { name: 'Evidence & ideas' }).click();
+  await openAdvanced(page, 'Evidence & ideas');
   await page.locator('#evidence-list .record').getByRole('button', { name: 'Edit' }).click();
   await page.locator('#edit-dialog input[name="title"]').fill('Revised observation');
   await page.locator('#edit-form').getByRole('button', { name: 'Save changes' }).click();
@@ -238,7 +243,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await page.locator('#hypotheses-list .record').getByRole('button', { name: 'Delete' }).click();
   await expect(page.locator('#hypotheses-list')).toContainText('None yet.');
   await expect(page.locator('#sources-list .record').getByRole('button', { name: 'Delete' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Review & history' }).click();
+  await openAdvanced(page, 'Review & history');
   await expect(page.locator('#history-list')).toContainText('evidence_deleted');
 
   await page.getByRole('button', { name: 'Edit details' }).click();
@@ -253,7 +258,7 @@ test('local access, evidence workflow, review history, and reload', async ({ pag
   await expect(page.locator('#workspace')).toBeVisible();
   await expect(page.locator('#history-list')).toContainText('investigation_archived');
 
-  await page.getByRole('button', { name: 'Map & areas' }).click();
+  await openAdvanced(page, 'Map & areas');
   const syntheticBoundary = { type: 'Polygon', coordinates: [[
     [-105.05, 39.70], [-105.00, 39.70], [-105.00, 39.74],
     [-105.05, 39.74], [-105.05, 39.70],
@@ -347,14 +352,14 @@ test('probability comparison creates a reversible version and shows conditional 
   await page.locator('#investigation-form input[name="title"]').fill('Invented probability browser case');
   await page.locator('#investigation-form button').click();
   await page.locator('#investigation-select').selectOption({ label: 'Invented probability browser case' });
-  await page.getByRole('button', { name: 'Sources & files' }).click();
+  await openAdvanced(page, 'Sources & files');
   await page.locator('#source-form input[name="title"]').fill('Invented probability source');
   await page.locator('#source-form input[name="acquisition_method"]').fill('Created for browser test');
   await page.locator('#source-form button').click();
   await page.locator('#asset-source').selectOption({ label: 'Invented probability source' });
   await page.locator('#asset-form input[type="file"]').setInputFiles({ name: 'probability.txt', mimeType: 'text/plain', buffer: Buffer.from('Invented observation') });
   await page.locator('#asset-form button').click();
-  await page.getByRole('button', { name: 'Evidence & ideas' }).click();
+  await openAdvanced(page, 'Evidence & ideas');
   await page.locator('#evidence-form input[name="title"]').fill('Invented probability evidence');
   await page.locator('#evidence-source').selectOption({ label: 'Invented probability source' });
   await page.locator('#evidence-asset').selectOption({ label: 'probability.txt' });
@@ -366,7 +371,7 @@ test('probability comparison creates a reversible version and shows conditional 
     await page.locator('#hypothesis-form textarea[name="test_criteria"]').fill('Compare invented outcomes');
     await page.locator('#hypothesis-form button').click();
   }
-  await page.getByRole('button', { name: 'Map & areas' }).click();
+  await openAdvanced(page, 'Map & areas');
   await page.locator('#boundary-form input[name="source_label"]').fill('Invented probability area');
   await page.locator('#boundary-form textarea[name="justification"]').fill('Synthetic browser calculation');
   await page.locator('#boundary-form textarea[name="geojson"]').fill(JSON.stringify({ type: 'Polygon', coordinates: [[
@@ -424,4 +429,100 @@ test('probability comparison creates a reversible version and shows conditional 
   await expect(page.locator('#investigation-select option:checked')).toHaveText('Other invented case');
   await expect(comparisonForm).not.toHaveAttribute('data-parent-id');
   expect(remoteRequests).toEqual([]);
+});
+
+test('official capture, rule approval, clue comparison and visit', async ({ page }) => {
+  test.setTimeout(120_000);
+  const eventually = expect.configure({ timeout: 20_000 });
+  const outbound: string[] = [];
+  page.on('request', item => { if (!item.url().startsWith(base) && !item.url().startsWith('blob:')) outbound.push(item.url()); });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto(base);
+  await page.locator('#access-code').fill(accessCode);
+  await page.getByRole('button', { name: 'Open workspace' }).click();
+  await page.locator('#investigation-form input[name="title"]').fill('Invented official workspace');
+  await page.locator('#investigation-form button').click();
+  await eventually(page.getByRole('heading', { name: 'Official', exact: true })).toBeVisible();
+
+  const dialog = page.locator('#official-dialog');
+  const add = page.locator('#official-add');
+  await add.click();
+  await dialog.getByRole('button', { name: 'Capture', exact: true }).click();
+  await dialog.getByLabel('Title', { exact: true }).fill('Invented official bulletin');
+  await dialog.getByLabel('Trust level for a new source').selectOption('official_site');
+  await dialog.getByLabel('Paste capture text').fill('The invented map is current.\nOld invented notice.');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  const passage = page.getByLabel('Select a passage');
+  await eventually(passage).toBeVisible();
+  await passage.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(0, element.value.indexOf('\n')));
+  await page.getByRole('button', { name: 'Fact', exact: true }).click();
+  await eventually(dialog.getByLabel('Exact excerpt')).toHaveValue('The invented map is current.');
+  await eventually(dialog.getByLabel('Publish this sourced fact for linking')).toBeChecked();
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await eventually(page.getByRole('heading', { name: 'The invented map is current.' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Map', exact: true }).click();
+  await page.getByRole('button', { name: 'Drop pin' }).click();
+  const map = page.locator('#places-map');
+  const box = (await map.boundingBox())!;
+  await map.click({ position: { x: box.width / 2, y: box.height / 2 } });
+  await dialog.getByLabel('Place title').fill('Invented pin');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await eventually(page.locator('.official-check-card').first()).toContainText('Unknown');
+  await page.getByRole('button', { name: 'Official', exact: true }).click();
+
+  await page.getByRole('button', { name: 'Draft rule' }).click();
+  await dialog.getByLabel('Rule title').fill('Invented search map');
+  await dialog.getByLabel('Official fact').selectOption({ label: 'The invented map is current.' });
+  await dialog.getByLabel('Reviewed GeoJSON geometry for map, exclusion, or distance').fill(JSON.stringify({
+    type: 'Polygon', coordinates: [[[-100, 33], [-90, 33], [-90, 42], [-100, 42], [-100, 33]]],
+  }));
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('button', { name: 'Review and approve' }).click();
+  await dialog.getByLabel('What did you verify in the citation and geometry?').fill('Checked the invented bulletin and polygon.');
+  await dialog.getByRole('button', { name: 'Approve and re-check places' }).click();
+  await eventually(page.locator('.official-changes')).toContainText('Unknown → Pass');
+
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'Drop files or add a capture' }).click();
+  await dialog.getByLabel('Paste capture text').fill('The invented map is current.\nUpdated invented notice.');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await eventually(page.locator('.official-diff.added')).toContainText('Updated invented notice.');
+  await eventually(page.locator('.official-diff.removed')).toContainText('Old invented notice.');
+
+  await page.getByRole('button', { name: 'Clues', exact: true }).click();
+  await page.getByRole('button', { name: 'Add clue' }).click();
+  await dialog.getByLabel('Clue title').fill('Invented clue');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  for (const title of ['Invented reading A', 'Invented reading B']) {
+    await page.getByRole('button', { name: 'Add idea' }).click();
+    await dialog.getByLabel('Your reading').fill(title);
+    await dialog.getByLabel('What would rule it out?').fill('Compare to the invented map.');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  }
+  const reading = page.locator('.official-idea-card').filter({ hasText: 'Invented reading A' });
+  await reading.getByRole('button', { name: 'Link fact' }).click();
+  await dialog.getByLabel('Published fact').selectOption({ label: 'The invented map is current.' });
+  await dialog.getByLabel('Relationship').selectOption('challenges');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await eventually(reading).toContainText('The invented map is current.');
+
+  await page.getByRole('button', { name: 'Map', exact: true }).click();
+  await eventually(page.locator('.official-check-card').first()).toContainText('Pass');
+  await page.getByRole('button', { name: 'Link idea' }).click();
+  await eventually(dialog.getByRole('heading', { name: 'Link a place to an idea' })).toBeVisible();
+  await dialog.locator('select[name="idea_id"]').selectOption({ label: 'Invented reading A' });
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('button', { name: 'Trip checklist and visit log' }).click();
+  await dialog.getByLabel('Search map and exclusions · Pass').check();
+  await dialog.getByLabel('Visit date').fill('2026-01-04');
+  await dialog.getByLabel('Route taken').fill('Invented path');
+  await dialog.getByLabel('What you covered').fill('Invented window');
+  await dialog.getByRole('button', { name: 'Log visit' }).click();
+  await eventually(page.getByText('2026-01-04 · Nothing found')).toBeVisible();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'), page.getByRole('button', { name: 'Selected place KML' }).click(),
+  ]);
+  expect(readFileSync((await download.path())!, 'utf8')).toContain('Invented pin');
+  expect(outbound).toEqual([]);
 });

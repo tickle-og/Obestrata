@@ -32,6 +32,7 @@ class BackupTests(unittest.TestCase):
         asset = self.app.upload(self.inv, self.src, "fixture.txt", "text/plain", io.BytesIO(body), len(body))
         with self.assertRaises(Exception):
             self.app.upload(self.inv, self.src, "partial.txt", "text/plain", io.BytesIO(b"partial"), 20)
+        capture = self.app.post(f"/api/investigations/{self.inv}/official/captures", {"asset_id": asset["id"]})["id"]
         create_backup(self.root, self.archive, self.password)
         self.assertEqual(self.archive.stat().st_mode & 0o777, 0o600)
         self.assertNotIn(body, self.archive.read_bytes())
@@ -39,6 +40,7 @@ class BackupTests(unittest.TestCase):
         restored = Service(self.restored)
         self.assertEqual(len(restored.get("/api/investigations")), 1)
         self.assertTrue(restored.get(f"/api/investigations/{self.inv}/assets/{asset['id']}/verify")["matches"])
+        self.assertEqual(restored.get(f"/api/investigations/{self.inv}/official/captures/{capture}")["text"], body.decode())
         self.assertEqual(restored.recovery["pending"], 1)
         self.assertTrue(restored.get(f"/api/investigations/{self.inv}/audit"))
 
@@ -108,16 +110,23 @@ class BackupTests(unittest.TestCase):
                 load_config(env)
 
     def test_schema_three_archive_restores_then_migrates_on_launch(self):
+        self.assert_prior_archive_migrates(3)
+
+    def test_schema_eight_archive_restores_then_migrates_on_launch(self):
+        self.assert_prior_archive_migrates(8)
+
+    def assert_prior_archive_migrates(self, schema):
         with tempfile.TemporaryDirectory(prefix="bme-synthetic-legacy-archive-") as tmp:
             work = Path(tmp)
             database = work / "bme.sqlite3"
             migration_dir = Path(__file__).resolve().parents[1] / "backend"
             with sqlite3.connect(database) as db:
-                for name in ("001_initial.sql", "002_import_journal.sql", "003_reviews_audit.sql"):
-                    db.executescript((migration_dir / name).read_text())
-                db.execute("INSERT INTO investigations VALUES (?,?,?,?)", ("a" * 32, "Synthetic legacy case", "Created for test", 1))
+                for script in sorted(migration_dir.glob("00[1-8]_*.sql"))[:schema]:
+                    db.executescript(script.read_text())
+                db.execute("INSERT INTO investigations (id,title,objective,created_at) VALUES (?,?,?,?)",
+                           ("a" * 32, "Synthetic legacy case", "Created for test", 1))
             payload = database.read_bytes()
-            manifest = {"format": FORMAT, "schema": 3, "files": {
+            manifest = {"format": FORMAT, "schema": schema, "files": {
                 "bme.sqlite3": {"size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}}}
             plain = work / "legacy.zip"
             with zipfile.ZipFile(plain, "w", compression=zipfile.ZIP_STORED) as archive:
